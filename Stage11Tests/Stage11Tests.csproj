@@ -1,6 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../IntegralLab/AccuracyController.cs;../IntegralLab/CalculationContext.cs;../IntegralLab/CalculationGrids.cs;../IntegralLab/CalculationLimits.cs;../IntegralLab/CalculationRun.cs;../IntegralLab/CompiledFormula.cs;../IntegralLab/FunctionAnalysis.cs;../IntegralLab/FunctionAnalyzer.cs;../IntegralLab/FunctionPreanalysis.cs;../IntegralLab/FunctionShape.cs;../IntegralLab/FunctionValueCache.cs;../IntegralLab/InputException.cs;../IntegralLab/Integration.cs;../IntegralLab/IntegrationCache.cs;../IntegralLab/IntegrationModels.cs;../IntegralLab/Interval.cs;../IntegralLab/MathematicalIntegrator.cs;../IntegralLab/PartitionSearch.cs;../IntegralLab/PolynomialCases.cs;../IntegralLab/ReferenceIntegral.cs;../IntegralLab/ReferenceIntegralProvider.cs" />
-  </ItemGroup>
-</Project>
