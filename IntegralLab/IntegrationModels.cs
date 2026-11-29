@@ -33,8 +33,11 @@ internal enum PartitionSearchStatus { InitialCandidatesComplete, RangeFound, NoL
 internal sealed record MethodResult(Method Method, IReadOnlyList<Trial> History, int BestIndex,
     string? Message) {
   public string MethodName => Integration.Name(Method);
-  public Trial? Selected => BestIndex >= 0 && BestIndex < History.Count && History[BestIndex].Accepted
-      ? History[BestIndex] : null;
+  public Trial? Selected => BestIndex >= 0 && BestIndex < History.Count
+      && History[BestIndex] is { Accepted: true } trial
+      && (trial.Accuracy is null || trial.Accuracy.IsCurrent)
+      ? trial : null;
+  public bool HasCurrentResult => Selected is not null;
   private bool StoredMinimumConfirmed { get; init; }
   public bool MinimumConfirmed { get => StoredMinimumConfirmed && History.All(trial => trial.Accuracy?.IsCurrent != false); init => StoredMinimumConfirmed = value; }
   public AccuracyDecision AccuracyStatus => Selected?.Accuracy?.Decision ?? AccuracyDecision.CannotDetermine;

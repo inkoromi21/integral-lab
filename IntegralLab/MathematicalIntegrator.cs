@@ -93,6 +93,8 @@ internal static class MathematicalIntegrator {
         double weight = i == 0 || i == panels ? 0.5 : 1;
         Add(x, weight, i, panels);
       } else {
+        // После умножения на h коэффициенты Симпсона равны 1/3, 2/3 и 4/3;
+        // это сохраняет классическую формулу h/3 [f0 + fn + 4Σfнеч + 2Σfчет].
         double weight = i == 0 || i == panels
             ? 1d / 3
             : (i & 1) == 0 ? 2d / 3 : 4d / 3;

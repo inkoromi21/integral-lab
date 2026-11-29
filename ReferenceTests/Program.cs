@@ -134,7 +134,7 @@ static void ActualLimit() {
   Check(initial.TargetReached && initial.Error > 0, "invalid initial estimate");
   var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
   var roots = (System.Collections.IEnumerable)typeof(ReferenceIntegrationSession).GetField("roots", flags)!.GetValue(s)!;
-  int maxDepth = (int)typeof(ReferenceIntegrationSession).GetField("MaxDepth", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue()!;
+  int maxDepth = CalculationLimits.Default.MaxReferenceDepth;
   // Artificially mark all leaves as depth-limited; this does not simulate natural refinement.
   int leaves = 0;
   foreach (object root in roots) leaves += ForceLeafDepth(root, maxDepth);
@@ -188,8 +188,8 @@ static void ForcedLimits() {
     var initial = session.Refine(1e-5, CancellationToken.None);
     Check(initial.TargetReached && initial.Error > 0, $"{counter}: invalid initial estimate");
     var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-    int maximum = (int)typeof(ReferenceIntegrationSession).GetField(limit,
-        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue()!;
+    int maximum = limit == "MaxEvaluations" ? CalculationLimits.Default.MaxReferenceEvaluations
+        : CalculationLimits.Default.MaxReferencePanels;
     // Force the counter to its limit after seeding; this exercises the guard, not natural exhaustion.
     typeof(ReferenceIntegrationSession).GetField(counter, flags)!.SetValue(session, maximum);
     var result = session.Refine(0, CancellationToken.None);

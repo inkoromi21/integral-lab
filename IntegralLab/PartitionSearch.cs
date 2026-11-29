@@ -26,6 +26,8 @@ internal static class PartitionSearch {
       return null;
 
     int budget = maxPanels - maxPanels % stride;
+    // При модели E(n) ≈ C/n^p отсюда следует n_new ≈ n (E/ε)^(1/p).
+    // Это только кандидат: достижение точности подтверждается отдельным контролёром.
     double logPrediction = Math.Log(panels) + (Math.Log(estimate) - Math.Log(epsilon)) / order;
     if (!double.IsFinite(logPrediction)) return null;
     if (logPrediction >= Math.Log(budget)) return budget;
@@ -40,6 +42,56 @@ internal static class PartitionSearch {
   public static MethodResult Search(Problem problem, Method method,
       FunctionAnalysis analysis, CancellationToken cancellation, double? referenceTarget = null,
       CalculationLimits? calculationLimits = null) {
+    double target = referenceTarget ?? problem.Epsilon / 16;
+    var context = new CalculationContext(problem, analysis, target, cancellation, calculationLimits);
+    context.BeginMethod(cancellation);
+    try {
+      return Search(context, method, cancellation);
+    } finally {
+      context.EndMethod();
+    }
+  }
+
+  internal static MethodResult Revalidate(CalculationContext context, MethodResult result,
+      CancellationToken cancellation) {
+    ArgumentNullException.ThrowIfNull(context);
+    var history = result.History.ToArray();
+    int stride = result.Method == Method.Simpson ? 2 : 1;
+    for (int i = 0; i < history.Length; i++) {
+      cancellation.ThrowIfCancellationRequested();
+      AccuracyResult? previous = history[i].Accuracy;
+      if (previous is null || previous.IsCurrent || previous.ReferenceProvider is null)
+        continue;
+      context.Budget.ControllerCall();
+      AccuracyResult current = AccuracyController.EvaluateWithProvider(context.Function,
+          context.Problem.A, context.Problem.B, context.Analysis, result.Method,
+          history[i].Panels, context.Problem.Epsilon, context.ReferenceProvider,
+          context.ReferenceTarget, context.Cache, cancellation,
+          checked((context.Limits.MaxPanels - context.Limits.MaxPanels % stride) * 2));
+      history[i] = history[i] with { Accuracy = current,
+          Reliability = current.Decision == AccuracyDecision.Achieved
+              ? Reliability.Accepted : Reliability.NotConfirmed };
+    }
+    int best = -1;
+    for (int i = 0; i < history.Length; i++) {
+      if (history[i].Accepted && (best < 0 || history[i].Panels < history[best].Panels)) best = i;
+    }
+    bool currentAll = history.All(trial => trial.Accuracy?.IsCurrent != false);
+    bool changed = history.Where((trial, index) => !ReferenceEquals(trial, result.History[index])).Any();
+    if (!changed && currentAll) return result;
+    return result with {
+      History = history,
+      BestIndex = best,
+      MinimumConfirmed = result.MinimumConfirmed && currentAll,
+      Message = currentAll ? result.Message : "Актуальность результата не подтверждена."
+    };
+  }
+
+  public static MethodResult Search(CalculationContext context, Method method,
+      CancellationToken cancellation) {
+    ArgumentNullException.ThrowIfNull(context);
+    Problem problem = context.Problem;
+    FunctionAnalysis analysis = context.Analysis;
     if (analysis.HasErrors || !ReferenceEquals(analysis.Formula, problem.Formula)
         || analysis.Left != problem.Left || analysis.Right != problem.Right)
       throw new InputException("Результат анализа не соответствует задаче или содержит ошибку.");
@@ -48,21 +100,19 @@ internal static class PartitionSearch {
       Method.LeftRectangle or Method.RightRectangle or Method.Midpoint or Method.Trapezoid => 1,
       _ => throw new InputException("Неизвестный метод интегрирования.")
     };
-    CalculationLimits limits = calculationLimits ?? CalculationLimits.Default;
+    CalculationLimits limits = context.Limits;
     int maxPanels = limits.MaxPanels - limits.MaxPanels % stride;
-    var budget = new CalculationBudget(limits, cancellation);
-    Func<double, double> originalFunction = problem.ValueAt;
-    Func<double, double> function = x => budget.Evaluate(originalFunction, x);
-    var cache = new IntegrationCache(function, problem.A, problem.B,
-        limits.MaxIntegralCacheEntries, limits.MaxFunctionCacheEntries);
-    var provider = new ReferenceIntegralProvider(problem, analysis, function, limits);
+    CalculationBudget budget = context.Budget;
+    Func<double, double> function = context.Function;
+    IntegrationCache cache = context.Cache;
+    ReferenceIntegralProvider provider = context.ReferenceProvider;
     var history = new List<Trial>();
 
     AccuracyResult Evaluate(int panels) {
       budget.ControllerCall();
       int maxGridPanels = checked(maxPanels * 2);
       return AccuracyController.EvaluateWithProvider(function, problem.A, problem.B, analysis,
-          method, panels, problem.Epsilon, provider, referenceTarget ?? problem.Epsilon / 16, cache, cancellation, maxGridPanels);
+          method, panels, problem.Epsilon, provider, context.ReferenceTarget, cache, cancellation, maxGridPanels);
     }
 
     Trial MakeTrial(int panels, AccuracyResult result) {

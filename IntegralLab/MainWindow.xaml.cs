@@ -107,6 +107,7 @@ public partial class MainWindow : Window {
 
     int version = inputVersion;
     using var cancellation = new CancellationTokenSource();
+    // Keep the exact run owner so a cancelled/obsolete task cannot reset a newer run.
     running = cancellation;
     SetBusy(true);
     statusText.Text = "Подбираем число разбиений…";
@@ -120,8 +121,9 @@ public partial class MainWindow : Window {
             InputErrorKind.FunctionEvaluation);
       }
       MethodResult[] completed = await Task.Run(() => {
-        var run = new CalculationRun(input, analysis);
-        return run.Calculate(requested, input.Epsilon / 16, cancellation.Token).Methods;
+        var context = new CalculationContext(input, analysis, input.Epsilon / 16, cancellation.Token);
+        var run = new CalculationRun(context);
+        return run.Calculate(requested, cancellation.Token).Methods;
       }, cancellation.Token);
       cancellation.Token.ThrowIfCancellationRequested();
       if (!closed && version == inputVersion) {
@@ -129,7 +131,7 @@ public partial class MainWindow : Window {
           MethodResult? result = completed.FirstOrDefault(value => value.Method == item.Method);
           return (item.Block, item.MainBlock, item.CommentSection, item.Comment, Result: result,
               Text: result is null ? "" : ResultText(result, k),
-              CommentText: result is null ? "" : CommentText(result));
+              CommentText: result is null ? "" : CommentText(result, k));
         }).ToArray();
         string warnings = analysis.Findings.Count > 0 ? "Обнаружены предупреждения об области определения или поведении функции." : "";
         results = completed;
@@ -144,9 +146,9 @@ public partial class MainWindow : Window {
         }
         warningText.Text = warnings;
         foreach (var choice in plotChoices) {
-          choice.Control.IsEnabled = results.Any(result => result.Method == choice.Method && result.Selected is not null);
+          choice.Control.IsEnabled = results.Any(result => result.Method == choice.Method && result.HasCurrentResult);
         }
-        MethodResult? displayed = results.FirstOrDefault(result => result.Selected is not null);
+        MethodResult? displayed = results.FirstOrDefault(result => result.HasCurrentResult);
         if (displayed is not null) {
           plotChoices.First(choice => choice.Method == displayed.Method).Control.IsChecked = true;
           ShowPlotMethod(displayed.Method);
@@ -167,9 +169,11 @@ public partial class MainWindow : Window {
         statusText.Text = "Расчёт отменён. Результаты не сохранены.";
       }
     } finally {
-      running = null;
-      if (!closed) {
-        SetBusy(false);
+      if (ReferenceEquals(running, cancellation)) {
+        running = null;
+        if (!closed) {
+          SetBusy(false);
+        }
       }
     }
   }
@@ -227,11 +231,33 @@ public partial class MainWindow : Window {
     if (result.Selected is not Trial final) {
       return "Результат не получен.";
     }
-    return $"Интеграл = {final.Value.ToString($"F{digits}", Russian)}"
+    int displayDigits = DisplayDigits(final, digits);
+    return $"Интеграл = {FormatValue(final.Value, displayDigits)}"
         + $"\nКоличество разбиений = {final.Panels.ToString("N0", Russian)}";
   }
 
-  private static string CommentText(MethodResult result) {
+  private static int DisplayDigits(Trial trial, int requested) {
+    double epsilon = 0.5 * Math.Pow(10, -requested);
+    double remaining = trial.Accuracy is { IsCurrent: true, ErrorUpperBound: double upper }
+        ? epsilon - Math.Max(0, upper)
+        : double.IsFinite(trial.Error) ? epsilon - Math.Max(0, trial.Error) : double.NaN;
+    if (!(remaining >= 0)) return requested;
+    for (int digits = requested; digits <= 17; digits++) {
+      double rounded = Math.Round(trial.Value, digits, MidpointRounding.ToEven);
+      if (Math.Abs(rounded - trial.Value) <= remaining) return digits;
+    }
+    return 17;
+  }
+
+  private static string FormatValue(double value, int digits) {
+    double rounded = Math.Round(value, digits, MidpointRounding.ToEven);
+    if (rounded == 0) rounded = 0;
+    return rounded.ToString($"F{digits}", Russian);
+  }
+
+  private static bool AddedDisplayDigits(Trial trial, int requested) => DisplayDigits(trial, requested) > requested;
+
+  private static string CommentText(MethodResult result, int requestedDigits) {
     var messages = new List<string>();
     if (result.Selected is null) {
       messages.Add("Точность не подтверждена; минимум не установлен.");
@@ -243,6 +269,9 @@ public partial class MainWindow : Window {
         _ => "Точность не подтверждена."
       });
       messages.Add(result.MinimumConfirmed ? "Минимум разбиений подтверждён." : "Минимум разбиений не доказан.");
+    }
+    if (result.Selected is Trial final && AddedDisplayDigits(final, requestedDigits)) {
+      messages.Add("Добавлены знаки для сохранения точности.");
     }
     if (result.Status is PartitionSearchStatus.NumericalLimit or PartitionSearchStatus.BudgetExhausted) {
       messages.Add("Достигнут вычислительный предел.");

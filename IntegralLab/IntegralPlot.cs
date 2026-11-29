@@ -413,7 +413,6 @@ public sealed class IntegralPlot : FrameworkElement {
         previousY = y;
       }
       line(dc, partitionPen, x0, 0, x0, y0);
-      line(dc, partitionPen, x1, 0, x1, y1);
       line(dc, partitionPen, x2, 0, x2, y2);
     }
   }

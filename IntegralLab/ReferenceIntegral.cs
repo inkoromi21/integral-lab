@@ -289,6 +289,8 @@ internal sealed class ReferenceIntegrationSession {
   }
 
   private static double Simpson(double a, double b, double fa, double fm, double fb) {
+    // Локальная оценка по параболе: (b-a)/6 * (fa + 4 fm + fb).
+    // Раздельная запись коэффициентов сохраняет устойчивое масштабирование шага.
     double step = b - a;
     return fa * (step / 6) + fm * (step * (2d / 3)) + fb * (step / 6);
   }
