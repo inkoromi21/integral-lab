@@ -1,5 +1,13 @@
 namespace IntegralLab;
 
 /// <summary>Ошибка ввода или расчёта с понятным сообщением для пользователя.</summary>
-public sealed class InputException(string message) : Exception(message) {
+public enum InputErrorKind {
+  General,
+  FormulaSyntax,
+  FunctionEvaluation
+}
+
+public sealed class InputException(string message, InputErrorKind kind = InputErrorKind.General)
+    : Exception(message) {
+  public InputErrorKind Kind { get; } = kind;
 }

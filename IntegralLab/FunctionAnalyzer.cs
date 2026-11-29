@@ -3,8 +3,11 @@ using System.Text;
 
 namespace IntegralLab;
 
-/// <summary>Проверяет текст и собирает формулу из разрешённых математических операций.</summary>
-internal static class FormulaInput {
+/// <summary>Разбирает формулу и проверяет область её определения на интервале.</summary>
+internal static class FunctionAnalyzer {
+  public static FunctionAnalysis Analyze(Problem problem, CancellationToken cancellation) =>
+      FunctionPreanalysis.Analyze(problem, cancellation);
+
   private static readonly Dictionary<string, string> functions = new(
       StringComparer.OrdinalIgnoreCase) {
     ["sin"] = "sin",
@@ -204,9 +207,14 @@ internal static class FormulaInput {
 
   /// <summary>Разбирает проверенную строку в дерево математических операций.</summary>
 
-  public static CompiledFormula compile(string source) {
-    string expression = normalize(source);
-    return new CompiledFormula(expression, new Parser(expression).parse());
+  public static CompiledFormula Compile(string source) {
+    try {
+      string expression = normalize(source);
+      return new CompiledFormula(expression, new Parser(expression).parse());
+    } catch (InputException error) {
+      throw new InputException($"Ошибка синтаксиса формулы: {error.Message}",
+          InputErrorKind.FormulaSyntax);
+    }
   }
 
   /// <summary>Рекурсивный разбор с приоритетами операций.</summary>

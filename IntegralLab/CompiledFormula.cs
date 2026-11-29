@@ -16,6 +16,11 @@ internal sealed record FormulaNode(string operation, FormulaNode? left = null,
   };
 
   public double at(double x) {
+    double value = calculate(x);
+    return double.IsFinite(value) ? value : double.NaN;
+  }
+
+  private double calculate(double x) {
     if (operation == "x") {
       return x;
     }
@@ -23,8 +28,14 @@ internal sealed record FormulaNode(string operation, FormulaNode? left = null,
       return c;
     }
     double a = left!.at(x);
+    if (!double.IsFinite(a)) {
+      return double.NaN;
+    }
     if (right is not null) {
       double b = right.at(x);
+      if (!double.IsFinite(b)) {
+        return double.NaN;
+      }
       return operation switch {
         "+" => a + b,
         "-" => a - b,

@@ -95,8 +95,8 @@ public partial class MainWindow : Window {
     try {
       MethodResult[] completed = await Task.Run(() => {
         input.ValidateDomain(cancellation.Token);
-        var reference = ReferenceIntegral.Calculate(input, cancellation.Token);
-        return requested.Select(method => Integration.Search(input, method, reference, cancellation.Token)).ToArray();
+        var reference = AccuracyController.CalculateReference(input, cancellation.Token);
+        return requested.Select(method => PartitionSearch.Search(input, method, reference, cancellation.Token)).ToArray();
       }, cancellation.Token);
       cancellation.Token.ThrowIfCancellationRequested();
       if (!closed) {
