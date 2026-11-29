@@ -13,21 +13,23 @@ internal sealed class CalculationRun {
   public CalculationResult Calculate(IReadOnlyList<Method> methods, CancellationToken cancellation) {
     cancellation.ThrowIfCancellationRequested();
     MethodResult[] results = methods.Select(method => Search(method, cancellation)).ToArray();
-    for (int pass = 0; pass < results.Length; pass++) {
-      bool stale = false;
+    context.ReferenceProvider.FreezeRefinement = true;
+    try {
       for (int i = 0; i < results.Length; i++) {
         cancellation.ThrowIfCancellationRequested();
         context.BeginMethod(cancellation);
         try {
+          bool hadCandidate = results[i].BestIndex >= 0;
           MethodResult refreshed = PartitionSearch.Revalidate(context, results[i], cancellation);
-          stale |= !ReferenceEquals(refreshed, results[i]);
+          if (hadCandidate && refreshed.Selected is null)
+            refreshed = PartitionSearch.Search(context, refreshed.Method, cancellation);
           results[i] = refreshed;
         } finally {
           context.EndMethod();
         }
       }
-      if (!stale || results.All(result => result.History.All(trial => trial.Accuracy?.IsCurrent != false)))
-        break;
+    } finally {
+      context.ReferenceProvider.FreezeRefinement = false;
     }
     return new(results);
   }

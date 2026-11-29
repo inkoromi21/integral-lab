@@ -6,8 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../IntegralLab/CalculationGrids.cs" Link="CalculationGrids.cs" />
-    <Compile Include="../IntegralLab/IntegrationModels.cs" Link="IntegrationModels.cs" />
-    <Compile Include="../IntegralLab/InputException.cs" Link="InputException.cs" />
+    <Compile Include="../IntegralLab/AccuracyController.cs;../IntegralLab/CalculationGrids.cs;../IntegralLab/CalculationLimits.cs;../IntegralLab/PartitionSearch.cs;../IntegralLab/ReferenceIntegral.cs;../IntegralLab/ReferenceIntegralProvider.cs;../IntegralLab/PolynomialCases.cs;../IntegralLab/FunctionAnalysis.cs;../IntegralLab/FunctionPreanalysis.cs;../IntegralLab/FunctionAnalyzer.cs;../IntegralLab/FunctionShape.cs;../IntegralLab/CompiledFormula.cs;../IntegralLab/Interval.cs;../IntegralLab/Integration.cs;../IntegralLab/IntegrationModels.cs;../IntegralLab/MathematicalIntegrator.cs;../IntegralLab/FunctionValueCache.cs;../IntegralLab/IntegrationCache.cs;../IntegralLab/InputException.cs;../IntegralLab/CalculationContext.cs" />
   </ItemGroup>
 </Project>

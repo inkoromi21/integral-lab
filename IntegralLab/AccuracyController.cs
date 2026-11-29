@@ -239,7 +239,7 @@ internal static class AccuracyController {
         && (runge!.Maximum <= epsilon) != (comparison.Decision == AccuracyDecision.Achieved);
     // Check a conflict once; repeated tightening cannot resolve a persistent model disagreement.
     bool conflictRefined = false;
-    while (comparison is not null && control is { } current && current.CanRefine
+    while (provider?.FreezeRefinement != true && comparison is not null && control is { } current && current.CanRefine
         && comparison.Reliability != AccuracyReliability.Suspect
         && (comparison.Decision == AccuracyDecision.CannotDetermine || (conflict && !conflictRefined))) {
       if (conflict) conflictRefined = true;

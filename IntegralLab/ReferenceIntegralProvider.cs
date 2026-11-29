@@ -12,6 +12,7 @@ internal sealed class ReferenceIntegralProvider {
   private bool hasFailure;
   internal ReferenceIntegral? LastAttempt { get; private set; }
   public int Version { get; private set; }
+  internal bool FreezeRefinement { get; set; }
 
   public ReferenceIntegralProvider(Problem problem, FunctionAnalysis analysis,
       Func<double, double>? function = null, CalculationLimits? limits = null) {
@@ -30,6 +31,10 @@ internal sealed class ReferenceIntegralProvider {
       throw new ArgumentOutOfRangeException(nameof(target));
     }
     cancellation.ThrowIfCancellationRequested();
+    if (FreezeRefinement && hasFailure && failure.FailureKind != ReferenceFailureKind.ResourceLimit)
+      return failure;
+    if (FreezeRefinement && hasCurrent) return current;
+    if (FreezeRefinement && hasFailure) return failure;
     if (hasCurrent && current.TargetReached && current.Error <= target) {
       return current;
     }
