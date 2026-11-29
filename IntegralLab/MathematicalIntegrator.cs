@@ -5,9 +5,29 @@ internal static class MathematicalIntegrator {
       int panels, CancellationToken cancellation) =>
       Integrate(problem.ValueAt, left, right, panels, method, cancellation);
 
+  public static IntegrationSum Integrate(Problem problem, Method method, double left, double right,
+      int panels, FunctionAnalysis analysis, CancellationToken cancellation, IntegrationCache? cache = null) {
+    if (!ReferenceEquals(analysis.Formula, problem.Formula) || analysis.Left != problem.Left
+        || analysis.Right != problem.Right || analysis.HasErrors) {
+      throw new InputException("Результат анализа не соответствует функции и границам или содержит ошибку.");
+    }
+    return IntegrateCore(problem.ValueAt, left, right, panels, method, cancellation, cache);
+  }
+
   public static IntegrationSum Integrate(Func<double, double> function, double a, double b,
-      int panels, Method method, CancellationToken cancellation = default) {
+      int panels, Method method, CancellationToken cancellation = default) =>
+      IntegrateCore(function, a, b, panels, method, cancellation, null);
+
+  public static IntegrationSum Integrate(Func<double, double> function, double a, double b,
+      int panels, Method method, IntegrationCache cache, CancellationToken cancellation = default) =>
+      IntegrateCore(function, a, b, panels, method, cancellation, cache);
+
+  private static IntegrationSum IntegrateCore(Func<double, double> function, double a, double b,
+      int panels, Method method, CancellationToken cancellation, IntegrationCache? cache) {
     ArgumentNullException.ThrowIfNull(function);
+    if (cache != null && !cache.Matches(function, a, b)) {
+      throw new InputException("Кеш не соответствует функции или границам интегрирования.");
+    }
     if (panels <= 0) {
       throw new InputException("Количество разбиений должно быть положительным.");
     }
@@ -22,8 +42,13 @@ internal static class MathematicalIntegrator {
       throw new InputException("Границы интегрирования должны быть конечными.");
     }
     cancellation.ThrowIfCancellationRequested();
+    if (cache != null && cache.TryGet(method, panels, out IntegrationSum cached)) {
+      return cached;
+    }
     if (a == b) {
-      return new(0, 0);
+      IntegrationSum zero = new(0, 0);
+      cache?.Store(method, panels, zero);
+      return zero;
     }
 
     double width = b - a;
@@ -32,7 +57,7 @@ internal static class MathematicalIntegrator {
       throw new InputException("Интервал слишком широк для вычислений.");
     }
     if (step == 0 || a + step == a || b - step == b) {
-      throw new InputException("Шаг разбиения слишком мал для этих границ.");
+      throw new InputException("Шаг разбиения слишком мал для этих границ.", InputErrorKind.NumericalLimit);
     }
 
     var sum = new CompensatedSum();
@@ -44,41 +69,44 @@ internal static class MathematicalIntegrator {
       }
       double x = i == panels ? b : a + i * step;
       if (!double.IsFinite(x) || (i > 0 && (step > 0 ? x <= previous : x >= previous))) {
-        throw new InputException("Шаг разбиения слишком мал для этих границ.");
+        throw new InputException("Шаг разбиения слишком мал для этих границ.", InputErrorKind.NumericalLimit);
       }
 
       if (method == Method.LeftRectangle) {
         if (i < panels) {
-          Add(x, 1);
+          Add(x, 1, i, panels);
         }
       } else if (method == Method.RightRectangle) {
         if (i > 0) {
-          Add(x, 1);
+          Add(x, 1, i, panels);
         }
       } else if (method == Method.Midpoint) {
         if (i < panels) {
           double midpoint = a + (i + 0.5) * step;
           double next = i + 1 == panels ? b : a + (i + 1) * step;
           if (!double.IsFinite(midpoint) || midpoint == x || midpoint == next) {
-            throw new InputException("Шаг разбиения слишком мал для этих границ.");
+            throw new InputException("Шаг разбиения слишком мал для этих границ.", InputErrorKind.NumericalLimit);
           }
-          Add(midpoint, 1);
+          Add(midpoint, 1, 2 * i + 1, 2L * panels);
         }
       } else if (method == Method.Trapezoid) {
         double weight = i == 0 || i == panels ? 0.5 : 1;
-        Add(x, weight);
+        Add(x, weight, i, panels);
       } else {
         double weight = i == 0 || i == panels
             ? 1d / 3
             : (i & 1) == 0 ? 2d / 3 : 4d / 3;
-        Add(x, weight);
+        Add(x, weight, i, panels);
       }
       previous = x;
     }
-    return new(sum.Value, magnitude.Value);
+    cancellation.ThrowIfCancellationRequested();
+    IntegrationSum result = new(sum.Value, magnitude.Value);
+    cache?.Store(method, panels, result);
+    return result;
 
-    void Add(double x, double weight) {
-      double value = function(x);
+    void Add(double x, double weight, long numerator, long denominator) {
+      double value = cache == null ? function(x) : cache.FunctionValues.ValueAt(numerator, denominator, x);
       if (!double.IsFinite(value)) {
         throw new InputException($"Функция не имеет конечного значения при x = {x:G12}.");
       }

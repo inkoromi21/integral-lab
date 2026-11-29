@@ -45,6 +45,9 @@ public readonly record struct Interval(double lower, double upper) {
     }
     double shifted = sum - a;
     double error = (a - (sum - shifted)) + (b - shifted);
+    if (!double.IsFinite(shifted) || !double.IsFinite(error)) {
+      return upper ? up(sum) : down(sum);
+    }
     return upper ? error > 0 ? up(sum) : sum : error < 0 ? down(sum) : sum;
   }
 
@@ -84,6 +87,9 @@ public readonly record struct Interval(double lower, double upper) {
     if (!valid) {
       return invalid;
     }
+    if (n == int.MinValue) {
+      return invalid;
+    }
     if (n < 0) {
       return point(1) / power(-n);
     }
@@ -105,9 +111,14 @@ public readonly record struct Interval(double lower, double upper) {
     if (!valid || lower < 0 || (lower == 0 && exponent < 0)) {
       return invalid;
     }
-    double a = Math.Pow(lower, exponent);
-    double b = Math.Pow(upper, exponent);
-    return new(Math.Max(0, down(Math.Min(a, b))), up(Math.Max(a, b)));
+    if (!double.IsFinite(exponent)) return invalid;
+    if (exponent == 0) return point(1);
+    if (lower == 0) {
+      if (upper == 0) return point(0);
+      var positive = (point(upper).logarithm() * point(exponent)).exponential();
+      return positive.valid ? new(0, positive.upper) : invalid;
+    }
+    return (logarithm() * point(exponent)).exponential();
   }
 
   private Interval square() => !valid ? invalid

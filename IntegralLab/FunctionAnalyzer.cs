@@ -6,7 +6,7 @@ namespace IntegralLab;
 /// <summary>Разбирает формулу и проверяет область её определения на интервале.</summary>
 internal static class FunctionAnalyzer {
   public static FunctionAnalysis Analyze(Problem problem, CancellationToken cancellation) =>
-      FunctionPreanalysis.Analyze(problem, cancellation);
+      FunctionAnalysisBuilder.Analyze(problem, cancellation);
 
   private static readonly Dictionary<string, string> functions = new(
       StringComparer.OrdinalIgnoreCase) {

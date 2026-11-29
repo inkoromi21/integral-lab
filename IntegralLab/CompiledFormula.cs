@@ -62,6 +62,21 @@ internal sealed record FormulaNode(string operation, FormulaNode? left = null,
     };
   }
 
+  private static Interval EncloseZeroBasedPower(Interval a, Interval b) {
+    var atUpper = (Interval.point(a.upper).logarithm() * b).exponential();
+    return atUpper.valid ? new Interval(0, atUpper.upper) : Interval.invalid;
+  }
+
+  public bool HasConservativeArithmeticEnclosure => operation switch {
+    "x" or "number" or "pi" or "e" => true,
+    "neg" => left!.HasConservativeArithmeticEnclosure,
+    "+" or "-" or "*" or "/" => left!.HasConservativeArithmeticEnclosure
+        && right!.HasConservativeArithmeticEnclosure,
+    "^" => left!.HasConservativeArithmeticEnclosure && right!.operation == "number"
+        && right.number >= 0 && right.number <= 1024 && right.number == Math.Truncate(right.number),
+    _ => false
+  };
+
   public Interval over(Interval x) {
     if (operation == "x") {
       return x;
@@ -88,8 +103,8 @@ internal sealed record FormulaNode(string operation, FormulaNode? left = null,
         "/" => a / b,
         "^" when right.constant is double n && n == Math.Truncate(n) && Math.Abs(n) <= 1024
             => a.power((int)n),
-        "^" when right.constant is double n && a.valid && a.lower >= 0
-            => a.nonnegativePower(n),
+        "^" when a.valid && a.lower == 0 && b.valid && b.lower > 0 =>
+            a.upper == 0 ? Interval.point(0) : EncloseZeroBasedPower(a, b),
         "^" => (a.logarithm() * b).exponential(),
         _ => Interval.invalid
       };

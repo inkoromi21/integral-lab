@@ -20,6 +20,7 @@ public sealed class IntegralPlot : FrameworkElement {
   private PlotViewport? requestedView;
   private PlotViewport? fitted;
   private PlotViewport? view;
+  private PlotTransform? transform;
   private Problem? input;
   private Method method;
   private int panels;
@@ -150,20 +151,24 @@ public sealed class IntegralPlot : FrameworkElement {
       return;
     }
     Rect area = plotArea;
+    transform = new PlotTransform(view, area);
     var labels = new List<Rect>();
     dc.PushClip(new RectangleGeometry(area));
     double left = Math.Max(input.Left, view.left);
     double right = Math.Min(input.Right, view.right);
     if (left < right) {
-      dc.DrawRectangle(intervalBrush, null, new Rect(point(left, view.top), point(right, view.bottom)));
+      dc.DrawRectangle(intervalBrush, null, transform.Value.ToScreenRect(left, right, view.bottom, view.top));
     }
     drawGrid(dc, labels, false);
     if (panels > 0 && left < right) {
       DrawPartitions(dc, input, left, right);
     }
-    DrawCurve(dc, input.Formula);
     line(dc, axisPen, view.left, 0, view.right, 0);
     line(dc, axisPen, 0, view.bottom, 0, view.top);
+    DrawCurve(dc, input.Formula);
+    if (panels > 0 && method == Method.Midpoint && left < right) {
+      DrawZeroMidpointBases(dc, input, left, right);
+    }
     line(dc, boundaryPen, input.Left, view.bottom, input.Left, view.top);
     if (input.Left != input.Right) {
       line(dc, boundaryPen, input.Right, view.bottom, input.Right, view.top);
@@ -193,80 +198,338 @@ public sealed class IntegralPlot : FrameworkElement {
     }
   }
 
-  private void DrawPartitions(DrawingContext dc, Problem problem, double left, double right) {
-    int groups = panels / (method == Method.Simpson ? 2 : 1);
-    double width = problem.Right - problem.Left;
-    double step = width / groups;
-    double screenWidth = plotArea.Width * (step / (view!.right - view.left));
-    double baseline = Math.Clamp(0, view.bottom, view.top);
-    int At(double x) => Math.Clamp((int)((x - problem.Left) / width * groups), 0, groups - 1);
-    int first = At(left), last = At(right);
-    if (screenWidth < 2) {
-      int pixels = Math.Clamp((int)Math.Ceiling(point(right, baseline).X - point(left, baseline).X), 1, 4096);
-      double band = (right - left) / pixels;
-      for (int i = 0; i < pixels; i++) {
-        double x0 = left + i * band;
-        double x = x0 + band / 2;
-        var panel = Build(At(x));
-        if (!(panel.Right > panel.Left)) {
-          continue;
-        }
-        double y = Math.Clamp(panel.ValueAt(x, method), view.bottom, view.top);
-        if (double.IsFinite(y)) {
-          dc.DrawRectangle(partitionFill, null, new Rect(point(x0, baseline), point(x0 + band, y)));
-        }
+  private void DrawZeroMidpointBases(DrawingContext dc, Problem problem, double left, double right) {
+    double step = (problem.B - problem.A) / panels;
+    if (step == 0 || Math.Abs(step) * transform!.Value.HorizontalScale < 2) return;
+    var (first, last) = VisibleGroups(problem, left, right, panels);
+    for (int i = first; i <= last; i++) {
+      double x0 = problem.A + i * step;
+      double x1 = i == panels - 1 ? problem.B : problem.A + (i + 1) * step;
+      if (Math.Max(x0, x1) > left && Math.Min(x0, x1) < right
+          && problem.Formula.evaluate(problem.A + (i + 0.5) * step) == 0) {
+        line(dc, partitionPen, x0, 0, x1, 0);
       }
-      return;
-    }
-
-    for (int index = first; index <= last; index++) {
-      var panel = Build(index);
-      double start = Math.Max(left, panel.Left), end = Math.Min(right, panel.Right);
-      if (!(end > start)) {
-        continue;
-      }
-      int samples = method == Method.Simpson ? 24 : 1;
-      var shape = new StreamGeometry();
-      using (StreamGeometryContext path = shape.Open()) {
-        path.BeginFigure(point(start, baseline), true, true);
-        for (int i = 0; i <= samples; i++) {
-          double x = start + (end - start) * (i / (double)samples);
-          double y = panel.ValueAt(x, method);
-          if (double.IsNaN(y)) {
-            y = baseline;
-          }
-          path.LineTo(point(x, Math.Clamp(y, view.bottom, view.top)), true, false);
-        }
-        path.LineTo(point(end, baseline), true, false);
-      }
-      dc.DrawGeometry(partitionFill, partitionPen, shape);
-      if (method == Method.Simpson) {
-        double middle = panel.Left + (panel.Right - panel.Left) / 2;
-        if (middle > start && middle < end) {
-          line(dc, partitionPen, middle, 0, middle, panel.Middle);
-        }
-      }
-    }
-
-    PanelValues Build(int index) {
-      double a = problem.Left + width * (index / (double)groups);
-      double b = index == groups - 1 ? problem.Right : problem.Left + width * ((index + 1) / (double)groups);
-      var formula = problem.Formula;
-      double middle = method == Method.Trapezoid ? 0 : formula.evaluate(a + (b - a) / 2);
-      return method == Method.Midpoint ? new(a, b, middle, middle, middle)
-          : new(a, b, formula.evaluate(a), middle, formula.evaluate(b));
     }
   }
 
-  private readonly record struct PanelValues(double Left, double Right, double Start, double Middle, double End) {
-    public double ValueAt(double x, Method method) {
-      double t = Math.Clamp((x - Left) / (Right - Left), 0, 1);
-      return method switch {
-        Method.Midpoint => Middle,
-        Method.Trapezoid => (1 - t) * Start + t * End,
-        _ => (1 - t) * (1 - 2 * t) * Start + 4 * (1 - t) * t * Middle + t * (2 * t - 1) * End
-      };
+  private void DrawRectangles(DrawingContext dc, Problem problem, double left, double right) {
+    if (panels < 1 || problem.Left == problem.Right) {
+      return;
     }
+
+    double step = (problem.B - problem.A) / panels;
+    PlotViewport viewport = view!;
+    var (first, last) = VisibleGroups(problem, left, right, panels);
+    for (int i = first; i <= last; i++) {
+      double x0 = problem.A + i * step;
+      double x1 = i == panels - 1 ? problem.B : problem.A + (i + 1) * step;
+      double panelLeft = Math.Min(x0, x1), panelRight = Math.Max(x0, x1);
+      if (panelRight <= left || panelLeft >= right) {
+        continue;
+      }
+
+      double sample = method switch {
+        Method.RightRectangle => x1,
+        Method.Midpoint => problem.A + (i + 0.5) * step,
+        _ => x0
+      };
+      double y = problem.Formula.evaluate(sample);
+      if (!double.IsFinite(y)) {
+        continue;
+      }
+
+      double visibleLeft = Math.Max(panelLeft, viewport.left);
+      double visibleRight = Math.Min(panelRight, viewport.right);
+      double visibleBottom = Math.Max(Math.Min(0, y), viewport.bottom);
+      double visibleTop = Math.Min(Math.Max(0, y), viewport.top);
+      if (visibleBottom < visibleTop) {
+        dc.DrawRectangle(partitionFill, null,
+            transform!.Value.ToScreenRect(visibleLeft, visibleRight, visibleBottom, visibleTop));
+      }
+    }
+    for (int i = first; i <= last; i++) {
+      double x0 = problem.A + i * step;
+      double x1 = i == panels - 1 ? problem.B : problem.A + (i + 1) * step;
+      if (Math.Max(x0, x1) <= left || Math.Min(x0, x1) >= right) continue;
+      double sample = method switch {
+        Method.RightRectangle => x1,
+        Method.Midpoint => problem.A + (i + 0.5) * step,
+        _ => x0
+      };
+      double y = problem.Formula.evaluate(sample);
+      if (!double.IsFinite(y)) continue;
+      line(dc, partitionPen, x0, 0, x0, y);
+      line(dc, partitionPen, x0, y, x1, y);
+      line(dc, partitionPen, x1, y, x1, 0);
+      line(dc, partitionPen, x1, 0, x0, 0);
+    }
+  }
+
+  private void DrawTrapezoids(DrawingContext dc, Problem problem, double left, double right) {
+    if (panels < 1 || problem.A == problem.B) {
+      return;
+    }
+
+    double step = (problem.B - problem.A) / panels;
+    var (first, last) = VisibleGroups(problem, left, right, panels);
+    for (int i = first; i <= last; i++) {
+      double x0 = problem.A + i * step;
+      double x1 = i == panels - 1 ? problem.B : problem.A + (i + 1) * step;
+      if (Math.Max(x0, x1) <= left || Math.Min(x0, x1) >= right) {
+        continue;
+      }
+      double y0 = problem.Formula.evaluate(x0);
+      double y1 = problem.Formula.evaluate(x1);
+      if (!double.IsFinite(y0) || !double.IsFinite(y1)) {
+        continue;
+      }
+
+      if ((y0 < 0 && y1 > 0) || (y0 > 0 && y1 < 0)) {
+        double ratio = Math.Abs(y0) / Math.Max(Math.Abs(y0), Math.Abs(y1));
+        double other = Math.Abs(y1) / Math.Max(Math.Abs(y0), Math.Abs(y1));
+        double t = ratio / (ratio + other);
+        double crossing = x0 + (x1 - x0) * t;
+        FillTrapezoidPart(dc, x0, y0, crossing, 0);
+        FillTrapezoidPart(dc, crossing, 0, x1, y1);
+      } else {
+        FillTrapezoidPart(dc, x0, y0, x1, y1);
+      }
+    }
+    for (int i = first; i <= last; i++) {
+      double x0 = problem.A + i * step;
+      double x1 = i == panels - 1 ? problem.B : problem.A + (i + 1) * step;
+      if (Math.Max(x0, x1) <= left || Math.Min(x0, x1) >= right) continue;
+      double y0 = problem.Formula.evaluate(x0), y1 = problem.Formula.evaluate(x1);
+      if (!double.IsFinite(y0) || !double.IsFinite(y1)) continue;
+      line(dc, partitionPen, x0, 0, x0, y0);
+      line(dc, partitionPen, x0, y0, x1, y1);
+      if (i == last || i == panels - 1) line(dc, partitionPen, x1, y1, x1, 0);
+      line(dc, partitionPen, x1, 0, x0, 0);
+    }
+  }
+
+  private void FillTrapezoidPart(DrawingContext dc, double x0, double y0, double x1, double y1) {
+    var vertices = new List<(double X, double Y)> { (x0, 0), (x0, y0), (x1, y1), (x1, 0) };
+    PlotViewport viewport = view!;
+    vertices = ClipPolygon(vertices, true, viewport.left, true);
+    vertices = ClipPolygon(vertices, true, viewport.right, false);
+    vertices = ClipPolygon(vertices, false, viewport.bottom, true);
+    vertices = ClipPolygon(vertices, false, viewport.top, false);
+    if (vertices.Count < 3) {
+      return;
+    }
+    var shape = new StreamGeometry();
+    using (StreamGeometryContext path = shape.Open()) {
+      path.BeginFigure(point(vertices[0].X, vertices[0].Y), true, true);
+      foreach (var vertex in vertices.Skip(1)) {
+        path.LineTo(point(vertex.X, vertex.Y), true, false);
+      }
+    }
+    dc.DrawGeometry(partitionFill, null, shape);
+  }
+
+  private static List<(double X, double Y)> ClipPolygon(List<(double X, double Y)> vertices,
+      bool horizontal, double boundary, bool keepGreater) {
+    var result = new List<(double X, double Y)>();
+    if (vertices.Count == 0) {
+      return result;
+    }
+    var previous = vertices[^1];
+    double previousValue = horizontal ? previous.X : previous.Y;
+    bool previousInside = keepGreater ? previousValue >= boundary : previousValue <= boundary;
+    foreach (var current in vertices) {
+      double currentValue = horizontal ? current.X : current.Y;
+      bool currentInside = keepGreater ? currentValue >= boundary : currentValue <= boundary;
+      if (currentInside != previousInside) {
+        double scale = Math.Max(Math.Abs(boundary), Math.Max(Math.Abs(previousValue), Math.Abs(currentValue)));
+        double t = scale == 0 ? 0 : (boundary / scale - previousValue / scale)
+            / (currentValue / scale - previousValue / scale);
+        t = Math.Clamp(t, 0, 1);
+        double x = (1 - t) * previous.X + t * current.X;
+        double y = (1 - t) * previous.Y + t * current.Y;
+        result.Add(horizontal ? (boundary, y) : (x, boundary));
+      }
+      if (currentInside) {
+        result.Add(current);
+      }
+      previous = current;
+      previousValue = currentValue;
+      previousInside = currentInside;
+    }
+    return result;
+  }
+
+  private void DrawSimpson(DrawingContext dc, Problem problem, double left, double right) {
+    if (panels < 2 || (panels & 1) != 0 || problem.A == problem.B) {
+      return;
+    }
+
+    double h = (problem.B - problem.A) / panels;
+    var (first, last) = VisibleGroups(problem, left, right, panels / 2);
+    for (int group = first; group <= last; group++) {
+      int i = group * 2;
+      double x0 = problem.A + i * h;
+      double x1 = problem.A + (i + 1) * h;
+      double x2 = i + 2 == panels ? problem.B : problem.A + (i + 2) * h;
+      if (Math.Max(x0, x2) <= left || Math.Min(x0, x2) >= right) {
+        continue;
+      }
+      double y0 = problem.Formula.evaluate(x0);
+      double y1 = problem.Formula.evaluate(x1);
+      double y2 = problem.Formula.evaluate(x2);
+      if (!double.IsFinite(y0) || !double.IsFinite(y1) || !double.IsFinite(y2)) {
+        continue;
+      }
+
+      double visibleLeft = Math.Max(Math.Min(x0, x2), left);
+      double visibleRight = Math.Min(Math.Max(x0, x2), right);
+      double start = h > 0 ? visibleLeft : visibleRight;
+      double end = h > 0 ? visibleRight : visibleLeft;
+      double startT = Math.Clamp((start - x0) / h, 0, 2);
+      double endT = Math.Clamp((end - x0) / h, 0, 2);
+      int samples = Math.Clamp((int)Math.Ceiling((visibleRight - visibleLeft) * transform!.Value.HorizontalScale * 2), 24, 4096);
+      double Value(double t) => t == 0 ? y0 : t == 1 ? y1 : t == 2 ? y2
+          : y0 * ((t - 1) * (t - 2) / 2)
+              - y1 * (t * (t - 2)) + y2 * (t * (t - 1) / 2);
+      double previousX = start, previousY = Value(startT);
+      for (int k = 1; k <= samples; k++) {
+        double fraction = k / (double)samples;
+        double t = startT + (endT - startT) * fraction;
+        double x = k == samples ? end : start + (end - start) * fraction;
+        double y = Value(t);
+        if (double.IsFinite(previousY) && double.IsFinite(y)) {
+          if ((previousY < 0 && y > 0) || (previousY > 0 && y < 0)) {
+            double scale = Math.Max(Math.Abs(previousY), Math.Abs(y));
+            double a = Math.Abs(previousY) / scale, b = Math.Abs(y) / scale;
+            double crossing = previousX + (x - previousX) * (a / (a + b));
+            FillTrapezoidPart(dc, previousX, previousY, crossing, 0);
+            FillTrapezoidPart(dc, crossing, 0, x, y);
+          } else {
+            FillTrapezoidPart(dc, previousX, previousY, x, y);
+          }
+          line(dc, partitionPen, previousX, previousY, x, y);
+        }
+        previousX = x;
+        previousY = y;
+      }
+      line(dc, partitionPen, x0, 0, x0, y0);
+      line(dc, partitionPen, x1, 0, x1, y1);
+      line(dc, partitionPen, x2, 0, x2, y2);
+    }
+  }
+
+  private static (int First, int Last) VisibleGroups(Problem problem, double left, double right, int groups) {
+    double width = problem.Right - problem.Left;
+    double start = problem.B >= problem.A ? (left - problem.A) / width : (problem.A - right) / width;
+    double end = problem.B >= problem.A ? (right - problem.A) / width : (problem.A - left) / width;
+    int first = Math.Clamp((int)Math.Floor(start * groups) - 1, 0, groups - 1);
+    int last = Math.Clamp((int)Math.Floor(end * groups) + 1, 0, groups - 1);
+    return (first, last);
+  }
+
+  private void DrawDensePartitions(DrawingContext dc, Problem problem, double left, double right) {
+    int columns = Math.Clamp((int)Math.Ceiling(plotArea.Width), 1, 4096);
+    int groups = method == Method.Simpson ? panels / 2 : panels;
+    double h = (problem.B - problem.A) / panels;
+    double pixelWidth = (view!.right - view.left) / columns;
+    var (first, last) = VisibleGroups(problem, left, right, groups);
+    var low = new double[columns];
+    var high = new double[columns];
+    var occupied = new bool[columns];
+
+    void Include(double x, double y) {
+      if (!double.IsFinite(y)) return;
+      int column = Math.Clamp((int)((x - view.left) / (view.right - view.left) * columns), 0, columns - 1);
+      if (!occupied[column]) {
+        low[column] = Math.Min(0, y);
+        high[column] = Math.Max(0, y);
+        occupied[column] = true;
+      } else {
+        low[column] = Math.Min(low[column], y);
+        high[column] = Math.Max(high[column], y);
+      }
+    }
+
+    for (int group = first; group <= last; group++) {
+      int i = method == Method.Simpson ? group * 2 : group;
+      int count = method == Method.Simpson ? 2 : 1;
+      double x0 = problem.A + i * h;
+      double x1 = i + count == panels ? problem.B : problem.A + (i + count) * h;
+      double lo = Math.Max(left, Math.Min(x0, x1)), hi = Math.Min(right, Math.Max(x0, x1));
+      if (hi <= lo) continue;
+      double y0, y1, ym = 0;
+      if (method is Method.LeftRectangle or Method.RightRectangle or Method.Midpoint) {
+        double sample = method == Method.LeftRectangle ? x0 : method == Method.RightRectangle ? x1
+            : problem.A + (i + 0.5) * h;
+        y0 = y1 = problem.Formula.evaluate(sample);
+      } else {
+        y0 = problem.Formula.evaluate(x0);
+        y1 = problem.Formula.evaluate(x1);
+        if (method == Method.Simpson) ym = problem.Formula.evaluate(problem.A + (i + 1) * h);
+      }
+      if (!double.IsFinite(y0) || !double.IsFinite(y1) || (method == Method.Simpson && !double.IsFinite(ym))) continue;
+      double Value(double x) {
+        double t = (x - x0) / (x1 - x0);
+        return method == Method.Simpson
+            ? y0 * ((2 * t - 1) * (t - 1)) - ym * (4 * t * (t - 1)) + y1 * (t * (2 * t - 1))
+            : (1 - t) * y0 + t * y1;
+      }
+      int start = Math.Clamp((int)((lo - view.left) / (view.right - view.left) * columns), 0, columns - 1);
+      int end = Math.Clamp((int)((hi - view.left) / (view.right - view.left) * columns), 0, columns - 1);
+      for (int column = start; column <= end; column++) {
+        double a = Math.Max(lo, view.left + column * pixelWidth);
+        double b = Math.Min(hi, view.left + (column + 1) * pixelWidth);
+        if (b <= a) continue;
+        double columnCenter = view.left + (column + 0.5) * pixelWidth;
+        Include(columnCenter, Value(a));
+        Include(columnCenter, Value(b));
+        if (method == Method.Simpson) {
+          double scale = Math.Max(Math.Abs(y0), Math.Max(Math.Abs(ym), Math.Abs(y1)));
+          if (scale > 0) {
+            double v0 = y0 / scale, v1 = ym / scale, v2 = y1 / scale;
+            double quadratic = 2 * (v0 - 2 * v1 + v2);
+            double linear = -3 * v0 + 4 * v1 - v2;
+            if (quadratic != 0) {
+              double t = -linear / (2 * quadratic);
+              double extremum = x0 + (x1 - x0) * t;
+              if (t > 0 && t < 1 && extremum > a && extremum < b) Include(columnCenter, Value(extremum));
+            }
+          }
+        }
+      }
+    }
+    for (int column = 0; column < columns; column++) {
+      if (!occupied[column]) continue;
+      double bottom = Math.Max(low[column], view.bottom), top = Math.Min(high[column], view.top);
+      double x0 = Math.Max(left, view.left + column * pixelWidth);
+      double x1 = Math.Min(right, view.left + (column + 1) * pixelWidth);
+      if (bottom <= top && x0 < x1) {
+        dc.DrawRectangle(partitionFill, null, transform!.Value.ToScreenRect(x0, x1, bottom, top));
+      }
+    }
+  }
+
+  private void DrawPartitions(DrawingContext dc, Problem problem, double left, double right) {
+    int groups = method == Method.Simpson ? panels / 2 : panels;
+    if (groups <= 0 || problem.A == problem.B) return;
+    double groupPixels = (problem.Right - problem.Left) / groups * transform!.Value.HorizontalScale;
+    if (groupPixels < 2) {
+      DrawDensePartitions(dc, problem, left, right);
+      return;
+    }
+    if (method == Method.Simpson) {
+      DrawSimpson(dc, problem, left, right);
+      return;
+    }
+    if (method == Method.Trapezoid) {
+      DrawTrapezoids(dc, problem, left, right);
+      return;
+    }
+    if (method is Method.LeftRectangle or Method.RightRectangle or Method.Midpoint) {
+      DrawRectangles(dc, problem, left, right);
+      return;
+    }
+
   }
 
   private static Brush brush(Color color) {
@@ -321,9 +584,8 @@ public sealed class IntegralPlot : FrameworkElement {
     labels.Add(rect);
   }
 
-  private Point point(double x, double y) => new(
-      plotArea.Left + (x - view!.left) / (view.right - view.left) * plotArea.Width,
-      plotArea.Top + (view.top - y) / (view.top - view.bottom) * plotArea.Height);
+  private Point point(double x, double y) => transform?.ToScreen(x, y)
+      ?? throw new InvalidOperationException("Графическое преобразование не инициализировано.");
 
   private void line(DrawingContext dc, Pen style, double x1, double y1,
       double x2, double y2) {

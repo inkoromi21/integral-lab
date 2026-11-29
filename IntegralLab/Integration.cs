@@ -29,9 +29,8 @@ internal sealed record Problem(CompiledFormula Formula, double A, double B, doub
     return value;
   }
 
-  public void ValidateDomain(CancellationToken cancellation) {
-    FunctionAnalyzer.ValidateDomain(this, cancellation);
-  }
+  public FunctionAnalysis Analyze(CancellationToken cancellation) =>
+      FunctionAnalyzer.Analyze(this, cancellation);
 
   private static double ParseNumber(string text, string label) {
     if (!double.TryParse(text.Trim().Replace(',', '.'), NumberStyles.Float,
@@ -44,8 +43,11 @@ internal sealed record Problem(CompiledFormula Formula, double A, double B, doub
 
 internal static class Integration {
   public static string Name(Method method) => method switch {
-    Method.Midpoint => "Прямоугольники",
+    Method.LeftRectangle => "Левые прямоугольники",
+    Method.RightRectangle => "Правые прямоугольники",
+    Method.Midpoint => "Средние прямоугольники",
     Method.Trapezoid => "Трапеции",
-    _ => "Симпсон"
+    Method.Simpson => "Симпсон",
+    _ => throw new InputException("Неизвестный метод интегрирования.")
   };
 }

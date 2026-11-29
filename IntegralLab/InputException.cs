@@ -4,7 +4,8 @@ namespace IntegralLab;
 public enum InputErrorKind {
   General,
   FormulaSyntax,
-  FunctionEvaluation
+  FunctionEvaluation,
+  NumericalLimit
 }
 
 public sealed class InputException(string message, InputErrorKind kind = InputErrorKind.General)

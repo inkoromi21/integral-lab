@@ -1,82 +1,291 @@
 namespace IntegralLab;
 
-/// <summary>Independent numerical estimate on an adaptive, nonuniform grid.</summary>
-internal readonly record struct ReferenceIntegral(double Value, double Error) {
-  private const int SeedPanels = 32;
-  private const int MaxDepth = 35;
-  private const int MaxWork = 200_000;
+internal enum ReferenceFailureKind { None, ResourceLimit, NumericalOrFunction }
 
-  public static ReferenceIntegral Calculate(Problem problem, CancellationToken cancellation) {
+internal enum ReferenceReliability {
+  Unavailable,
+  NumericalEstimate,
+  Suspect,
+  CannotDetermine,
+  Exact
+}
+
+/// <summary>Independent numerical estimate on an adaptive, nonuniform grid.</summary>
+internal readonly record struct ReferenceIntegral {
+  public double Value { get; }
+  public double Error { get; }
+  public double Target { get; }
+  public bool TargetReached { get; }
+  public ReferenceReliability Reliability { get; }
+  internal ReferenceFailureKind FailureKind { get; init; }
+  private ReferenceIntegrationSession? Session { get; }
+  internal bool CanRefine => Session is not null;
+
+  internal ReferenceIntegral(double value, double error, double target, bool targetReached,
+      ReferenceReliability reliability, ReferenceIntegrationSession? session) {
+    Value = value;
+    Error = error;
+    Target = target;
+    TargetReached = targetReached;
+    Reliability = reliability;
+    Session = session;
+  }
+
+  public static ReferenceIntegral Calculate(Problem problem, FunctionAnalysis analysis, CancellationToken cancellation) =>
+      new ReferenceIntegrationSession(problem, analysis).Refine(problem.Epsilon / 16, cancellation);
+
+  public ReferenceIntegral Refine(double target, CancellationToken cancellation) {
+    if (Session is null) {
+      throw new InvalidOperationException("Контрольный интеграл не инициализирован.");
+    }
+    return Session.Refine(target, cancellation);
+  }
+}
+
+internal sealed class ReferenceIntegrationSession {
+  private const int SeedPanels = 32;
+  private readonly Problem problem;
+  private readonly FunctionAnalysis analysis;
+  private readonly Func<double, double> function;
+  private readonly CalculationLimits limits;
+  private readonly List<Panel> roots = new();
+  private int evaluations;
+  private int panelCount;
+  private bool initialized;
+  private bool failed;
+
+  public ReferenceIntegrationSession(Problem problem, FunctionAnalysis analysis,
+      Func<double, double>? function = null, CalculationLimits? limits = null) {
+    this.problem = problem;
+    this.analysis = analysis;
+    this.function = function ?? problem.ValueAt;
+    this.limits = limits ?? CalculationLimits.Default;
+  }
+
+  public ReferenceIntegral Refine(double target, CancellationToken cancellation) {
+    if (!double.IsFinite(target) || target < 0) {
+      throw new ArgumentOutOfRangeException(nameof(target));
+    }
+    cancellation.ThrowIfCancellationRequested();
+    if (problem.Left == problem.Right) {
+      return new(0, 0, target, true, ReferenceReliability.Exact, this);
+    }
+    if (failed || analysis.HasErrors) {
+      return Failure(target);
+    }
+    try {
+      return RefineCore(target, cancellation);
+    } catch (ReferenceFailureException error) {
+      failed = true;
+      return Failure(target) with { FailureKind = error.Kind };
+    } catch (InputException) {
+      failed = true;
+      return Failure(target);
+    }
+  }
+
+  private ReferenceIntegral Failure(double target) =>
+      new ReferenceIntegral(double.NaN, double.NaN, target, false, ReferenceReliability.CannotDetermine, this) {
+        FailureKind = ReferenceFailureKind.NumericalOrFunction
+      };
+
+  private ReferenceIntegral RefineCore(double target, CancellationToken cancellation) {
+    if (!initialized) {
+      Initialize(cancellation);
+    }
+
+    var queue = new PriorityQueue<Panel, double>();
+    foreach (Panel root in roots) {
+      EnqueueLeaves(root, queue);
+    }
+
+    double value = 0;
+    double compensation = 0;
+    double error = 0;
+    double errorCompensation = 0;
+    bool suspicious = analysis.Findings.Count > 0;
+    foreach (Panel root in roots) {
+      Accumulate(root, ref value, ref compensation, ref error, ref errorCompensation, ref suspicious);
+    }
+    if (!double.IsFinite(value) || !double.IsFinite(error)) {
+      throw PrecisionError();
+    }
+
+    int splitsSinceRecount = 0;
+    while (true) {
+      cancellation.ThrowIfCancellationRequested();
+      if (error <= target || splitsSinceRecount >= 1024 || queue.Count == 0) {
+        value = 0;
+        compensation = 0;
+        error = 0;
+        errorCompensation = 0;
+        suspicious = analysis.Findings.Count > 0;
+        foreach (Panel root in roots) {
+          cancellation.ThrowIfCancellationRequested();
+          Accumulate(root, ref value, ref compensation, ref error, ref errorCompensation, ref suspicious);
+        }
+        if (!double.IsFinite(value) || !double.IsFinite(error)) {
+          throw PrecisionError();
+        }
+        splitsSinceRecount = 0;
+        if (error <= target) {
+          break;
+        }
+        if (queue.Count == 0) {
+          throw PrecisionError();
+        }
+      }
+      Panel panel = queue.Dequeue();
+      if (!CanSplit(panel)) {
+        continue;
+      }
+      Split(panel);
+      queue.Enqueue(panel.Left!, -panel.Left!.Error);
+      queue.Enqueue(panel.Right!, -panel.Right!.Error);
+      AddCompensated(-panel.Error, ref error, ref errorCompensation);
+      AddCompensated(-panel.Roundoff, ref error, ref errorCompensation);
+      AddCompensated(panel.Left.Error, ref error, ref errorCompensation);
+      AddCompensated(panel.Left.Roundoff, ref error, ref errorCompensation);
+      AddCompensated(panel.Right.Error, ref error, ref errorCompensation);
+      AddCompensated(panel.Right.Roundoff, ref error, ref errorCompensation);
+      if (!double.IsFinite(error) || !double.IsFinite(errorCompensation)) {
+        throw PrecisionError();
+      }
+      splitsSinceRecount++;
+    }
+    return new(value, error, target, true,
+        suspicious ? ReferenceReliability.Suspect : ReferenceReliability.NumericalEstimate, this);
+  }
+
+  private void Initialize(CancellationToken cancellation) {
     double left = problem.Left;
     double right = problem.Right;
     double width = right - left;
-    if (width == 0) {
-      return new(0, 0);
+    if (!double.IsFinite(width) || width <= 0) {
+      throw PrecisionError();
     }
-
-    double budget = problem.Epsilon / 32;
-    double value = 0;
-    double error = 0;
-    double compensation = 0;
-    int work = 0;
+    var panels = new List<Panel>();
     double start = left;
-    double fStart = problem.ValueAt(start);
+    double fStart = ValueAt(start);
     for (int i = 1; i <= SeedPanels; i++) {
+      cancellation.ThrowIfCancellationRequested();
       double end = i == SeedPanels ? right
           : left + width * ((i + 0.2 * Math.Sin(i)) / SeedPanels);
-      if (end <= start) {
-        throw new InputException("Границы слишком близки для контрольного разбиения.");
-      }
       double middle = start + (end - start) / 2;
-      double fMiddle = problem.ValueAt(middle);
-      double fEnd = problem.ValueAt(end);
-      double whole = Simpson(start, end, fStart, fMiddle, fEnd);
-      double term = Refine(start, end, fStart, fMiddle, fEnd, whole, 0);
-      double corrected = term - compensation;
-      double next = value + corrected;
-      compensation = (next - value) - corrected;
-      value = next;
+      if (!(start < middle && middle < end)) {
+        throw PrecisionError();
+      }
+      double fMiddle = ValueAt(middle);
+      double fEnd = ValueAt(end);
+      var panel = new Panel(start, end, fStart, fMiddle, fEnd,
+          Simpson(start, end, fStart, fMiddle, fEnd), 0);
+      if (!Evaluate(panel)) {
+        throw PrecisionError();
+      }
+      panels.Add(panel);
       start = end;
       fStart = fEnd;
     }
-    if (!double.IsFinite(value) || !double.IsFinite(error) || error >= problem.Epsilon) {
+    roots.AddRange(panels);
+    initialized = true;
+  }
+
+  private static void EnqueueLeaves(Panel panel, PriorityQueue<Panel, double> queue) {
+    if (panel.Left is null) {
+      queue.Enqueue(panel, -panel.Error);
+      return;
+    }
+    EnqueueLeaves(panel.Left, queue);
+    EnqueueLeaves(panel.Right!, queue);
+  }
+
+  private bool CanSplit(Panel panel) {
+    if (panel.Depth >= limits.MaxReferenceDepth) {
+      return false;
+    }
+    double m = panel.A + (panel.B - panel.A) / 2;
+    double leftMiddle = panel.A + (m - panel.A) / 2;
+    double rightMiddle = m + (panel.B - m) / 2;
+    double q1 = panel.A + (leftMiddle - panel.A) / 2;
+    double q2 = leftMiddle + (m - leftMiddle) / 2;
+    double q3 = m + (rightMiddle - m) / 2;
+    double q4 = rightMiddle + (panel.B - rightMiddle) / 2;
+    return panel.A < q1 && q1 < leftMiddle && leftMiddle < q2 && q2 < m
+        && m < q3 && q3 < rightMiddle && rightMiddle < q4 && q4 < panel.B;
+  }
+
+  private void Split(Panel panel) {
+    if (panel.Depth >= limits.MaxReferenceDepth || panelCount > limits.MaxReferencePanels - 2 || evaluations > limits.MaxReferenceEvaluations - 4) {
+      throw new ReferenceFailureException(ReferenceFailureKind.ResourceLimit);
+    }
+    double m = panel.A + (panel.B - panel.A) / 2;
+    var left = new Panel(panel.A, m, panel.Fa, panel.F1, panel.Fm, panel.First, panel.Depth + 1);
+    var right = new Panel(m, panel.B, panel.Fm, panel.F3, panel.Fb, panel.Second, panel.Depth + 1);
+    if (!Evaluate(left) || !Evaluate(right)) {
       throw PrecisionError();
     }
-    return new(value, error);
+    panel.Left = left;
+    panel.Right = right;
+  }
 
-    double Refine(double a, double b, double fa, double fm, double fb, double whole, int depth) {
-      if ((work & 1023) == 0) {
-        cancellation.ThrowIfCancellationRequested();
-      }
-      if (++work > MaxWork) {
-        throw PrecisionError();
-      }
-      double m = a + (b - a) / 2;
-      double q1 = a + (m - a) / 2;
-      double q3 = m + (b - m) / 2;
-      if (!(a < q1 && q1 < m && m < q3 && q3 < b)) {
-        throw PrecisionError();
-      }
-      double f1 = problem.ValueAt(q1);
-      double f3 = problem.ValueAt(q3);
-      double first = Simpson(a, m, fa, f1, fm);
-      double second = Simpson(m, b, fm, f3, fb);
-      double fine = first + second;
-      double delta = fine - whole;
-      if (!double.IsFinite(delta)) {
-        throw PrecisionError();
-      }
-      // Use the full discrepancy for the allowance. The usual Simpson divisor
-      // assumes a smooth integrand, which is not true at a corner or a jump.
-      double difference = Math.Abs(delta);
-      double goal = Math.Max(budget * ((b - a) / width), budget / 4096);
-      if (depth >= MaxDepth || difference <= goal) {
-        error += difference + (Math.Abs(first) + Math.Abs(second)) * (Math.BitIncrement(1d) - 1);
-        return fine;
-      }
-      return Refine(a, m, fa, f1, fm, first, depth + 1)
-          + Refine(m, b, fm, f3, fb, second, depth + 1);
+  private bool Evaluate(Panel panel) {
+    double m = panel.A + (panel.B - panel.A) / 2;
+    double q1 = panel.A + (m - panel.A) / 2;
+    double q3 = m + (panel.B - m) / 2;
+    if (!(panel.A < q1 && q1 < m && m < q3 && q3 < panel.B)) {
+      return false;
     }
+    panel.F1 = ValueAt(q1);
+    panel.F3 = ValueAt(q3);
+    panel.First = Simpson(panel.A, m, panel.Fa, panel.F1, panel.Fm);
+    panel.Second = Simpson(m, panel.B, panel.Fm, panel.F3, panel.Fb);
+    double fine = panel.First + panel.Second;
+    double delta = fine - panel.Whole;
+    panel.Error = Math.Abs(delta) / 15;
+    panel.Value = fine + delta / 15;
+    double magnitude = Simpson(panel.A, m, Math.Abs(panel.Fa), Math.Abs(panel.F1), Math.Abs(panel.Fm))
+        + Simpson(m, panel.B, Math.Abs(panel.Fm), Math.Abs(panel.F3), Math.Abs(panel.Fb));
+    panel.Roundoff = magnitude * (8 * (Math.BitIncrement(1d) - 1));
+    double scale = Math.Max(Math.Abs(panel.Whole), Math.Max(Math.Abs(panel.First), Math.Abs(panel.Second)));
+    panel.Suspicious = panel.Error <= scale * (32 * (Math.BitIncrement(1d) - 1));
+    if (!double.IsFinite(panel.Whole) || !double.IsFinite(panel.First) || !double.IsFinite(panel.Second)
+        || !double.IsFinite(panel.Value) || !double.IsFinite(panel.Error) || !double.IsFinite(panel.Roundoff)) {
+      throw PrecisionError();
+    }
+    panelCount++;
+    return true;
+  }
+
+  private static void Accumulate(Panel panel, ref double value, ref double compensation, ref double error,
+      ref double errorCompensation, ref bool suspicious) {
+    if (panel.Left is not null) {
+      Accumulate(panel.Left, ref value, ref compensation, ref error, ref errorCompensation, ref suspicious);
+      Accumulate(panel.Right!, ref value, ref compensation, ref error, ref errorCompensation, ref suspicious);
+      return;
+    }
+    AddCompensated(panel.Value, ref value, ref compensation);
+    AddCompensated(panel.Error, ref error, ref errorCompensation);
+    AddCompensated(panel.Roundoff, ref error, ref errorCompensation);
+    suspicious |= panel.Suspicious;
+  }
+
+  private static void AddCompensated(double value, ref double sum, ref double compensation) {
+    double term = value - compensation;
+    double next = sum + term;
+    compensation = (next - sum) - term;
+    sum = next;
+  }
+
+  private double ValueAt(double x) {
+    if (evaluations >= limits.MaxReferenceEvaluations) {
+      throw new ReferenceFailureException(ReferenceFailureKind.ResourceLimit);
+    }
+    evaluations++;
+    double value = function(x);
+    if (!double.IsFinite(value)) {
+      throw PrecisionError();
+    }
+    return value;
   }
 
   private static double Simpson(double a, double b, double fa, double fm, double fb) {
@@ -84,6 +293,29 @@ internal readonly record struct ReferenceIntegral(double Value, double Error) {
     return fa * (step / 6) + fm * (step * (2d / 3)) + fb * (step / 6);
   }
 
-  private static InputException PrecisionError() =>
-      new("Не удалось подтвердить заданную точность на контрольной сетке. Увеличьте ε или уточните интервал.");
+  private static ReferenceFailureException PrecisionError() => new(ReferenceFailureKind.NumericalOrFunction);
+
+  private sealed class ReferenceFailureException(ReferenceFailureKind kind) : Exception {
+    public ReferenceFailureKind Kind { get; } = kind;
+  }
+
+  private sealed class Panel(double a, double b, double fa, double fm, double fb, double whole, int depth) {
+    public double A { get; } = a;
+    public double B { get; } = b;
+    public double Fa { get; } = fa;
+    public double Fm { get; } = fm;
+    public double Fb { get; } = fb;
+    public double Whole { get; } = whole;
+    public int Depth { get; } = depth;
+    public double F1 { get; set; }
+    public double F3 { get; set; }
+    public double First { get; set; }
+    public double Second { get; set; }
+    public double Value { get; set; }
+    public double Error { get; set; }
+    public double Roundoff { get; set; }
+    public bool Suspicious { get; set; }
+    public Panel? Left { get; set; }
+    public Panel? Right { get; set; }
+  }
 }
