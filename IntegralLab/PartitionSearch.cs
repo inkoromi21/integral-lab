@@ -197,6 +197,15 @@ internal static class PartitionSearch {
         int index = history.FindIndex(trial => trial.Panels == middle);
         AccuracyDecision decision = history[index].Accuracy!.Decision;
         if (decision == AccuracyDecision.CannotDetermine) {
+          if (middle - stride > lower) Check(middle - stride);
+          if (middle + stride < upper) Check(middle + stride);
+          MethodResult? narrowed = FindRange(range.PredictedCandidate);
+          if (narrowed?.LowIndex is int narrowedLow && narrowed.HighIndex is int narrowedHigh
+              && history[narrowedHigh].Panels - history[narrowedLow].Panels < upper - lower) {
+            low = narrowedLow;
+            high = narrowedHigh;
+            continue;
+          }
           AccuracyResult uncertain = history[index].Accuracy!;
           if (uncertain.Runge?.Consistency == RungeConsistency.RoundoffLimited
               && uncertain.ErrorUpperBound is double upperError && upperError > problem.Epsilon)
@@ -335,6 +344,30 @@ internal static class PartitionSearch {
       if (minimum is not null) return Finish(CheckNeighbors(minimum));
       MethodResult? initialRange = FindRange(null);
       if (initialRange is not null) return Finish(CheckNeighbors(RefineRange(initialRange)));
+    }
+
+    if (method is Method.LeftRectangle or Method.RightRectangle) {
+      Trial seed = history[^1];
+      if (seed.Accuracy is { IsCurrent: true, Runge: { } runge }) {
+        double fa = cache.FunctionValues.ValueAt(0, 1, problem.A);
+        double fb = cache.FunctionValues.ValueAt(1, 1, problem.B);
+        double aCoefficient = (problem.B - problem.A) / 2 * (fb - fa)
+            * (method == Method.LeftRectangle ? -1 : 1);
+        double correction = aCoefficient / seed.Panels;
+        double trapezoidDifference = runge.Current.Value - runge.Doubled.Value - correction / 2;
+        double bCoefficient = (4d / 3 * trapezoidDifference) * seed.Panels * seed.Panels;
+        if (double.IsFinite(aCoefficient) && double.IsFinite(bCoefficient)
+            && aCoefficient != 0 && bCoefficient != 0
+            && Math.Sign(aCoefficient) != Math.Sign(bCoefficient)) {
+          double center = -bCoefficient / aCoefficient;
+          if (double.IsFinite(center) && center >= stride && center <= maxPanels) {
+            Check((int)Math.Round(center));
+            MethodResult? compensationRange = FindRange(null);
+            if (compensationRange?.LowIndex is not null)
+              return Finish(CheckNeighbors(RefineRange(compensationRange)));
+          }
+        }
+      }
     }
 
     int? prediction = null;

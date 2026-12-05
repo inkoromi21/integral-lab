@@ -57,6 +57,8 @@ internal static class AccuracyController {
     IntegrationSum current = MathematicalIntegrator.Integrate(function, a, b, grids.Current, method, cache, cancellation);
     IntegrationSum intermediate = MathematicalIntegrator.Integrate(function, a, b, grids.Intermediate, method, cache, cancellation);
     IntegrationSum doubled = MathematicalIntegrator.Integrate(function, a, b, grids.Doubled, method, cache, cancellation);
+    if (method is Method.LeftRectangle or Method.RightRectangle)
+      return EstimateRectangleRunge(a, b, method, grids, current, intermediate, doubled, cache);
     double fromDoubled = Math.Abs(doubled.Value - current.Value) / (1 - Math.Pow(0.5, order));
     double fromIntermediate = Math.Abs(intermediate.Value - current.Value)
         / (1 - Math.Pow((double)grids.Current / grids.Intermediate, order));
@@ -86,8 +88,85 @@ internal static class AccuracyController {
     }
     var (orderStatus, observedOrder) = FindObservedOrder(grids, order, doubledDifference,
         intermediateDifference, noise);
+    if (consistency == RungeConsistency.Consistent && orderStatus == ObservedOrderStatus.BelowExpected
+        && observedOrder is double observed && double.IsFinite(observed) && observed > 0) {
+      double doubledDenominator = 1 - Math.Pow(.5, observed);
+      double intermediateDenominator = 1 - Math.Pow((double)grids.Current / grids.Intermediate, observed);
+      if (doubledDenominator > 0 && intermediateDenominator > 0) {
+        double doubledEstimate = Math.Abs(doubledDifference) / doubledDenominator;
+        double intermediateEstimate = Math.Abs(intermediateDifference) / intermediateDenominator;
+        if (double.IsFinite(doubledEstimate) && double.IsFinite(intermediateEstimate)) {
+          fromDoubled = doubledEstimate;
+          fromIntermediate = intermediateEstimate;
+          min = Math.Min(fromDoubled, fromIntermediate);
+          max = Math.Max(fromDoubled, fromIntermediate);
+          ratio = min > 0 && double.IsFinite(max / min) ? max / min : null;
+          if (ratio is null || ratio > RungeConsistencyThreshold) consistency = RungeConsistency.Inconsistent;
+        } else orderStatus = ObservedOrderStatus.Unavailable;
+      } else orderStatus = ObservedOrderStatus.Unavailable;
+    }
     return new(grids, current, intermediate, doubled, order, fromDoubled, fromIntermediate,
         max, consistency, ratio, orderStatus, observedOrder);
+  }
+
+  private static RungeEstimate EstimateRectangleRunge(double a, double b, Method method,
+      CalculationGrids grids, IntegrationSum current, IntegrationSum intermediate,
+      IntegrationSum doubled, IntegrationCache cache) {
+      double fa = cache.FunctionValues.ValueAt(0, 1, a);
+      double fb = cache.FunctionValues.ValueAt(1, 1, b);
+      double correction = (b - a) / grids.Current / 2 * (fb - fa);
+      double intermediateCorrection = (b - a) / grids.Intermediate / 2 * (fb - fa);
+      double doubledCorrection = (b - a) / grids.Doubled / 2 * (fb - fa);
+      double sign = method == Method.LeftRectangle ? 1 : -1;
+      double trapezoidDifference = (current.Value - doubled.Value)
+          + sign * (correction - doubledCorrection);
+      double intermediateTrapezoidDifference = (current.Value - intermediate.Value)
+          + sign * (correction - intermediateCorrection);
+      double q = (double)grids.Intermediate / grids.Current;
+      double trapezoidError = 4d / 3 * trapezoidDifference;
+      double intermediateTrapezoidError = q * q / (q * q - 1) * intermediateTrapezoidDifference;
+      double fromDoubled = Math.Abs(trapezoidError + (method == Method.LeftRectangle ? -correction : correction));
+      double fromIntermediate = Math.Abs(intermediateTrapezoidError
+          + (method == Method.LeftRectangle ? -correction : correction));
+      if (!double.IsFinite(fromDoubled) || !double.IsFinite(fromIntermediate))
+        throw new InputException("Не удалось вычислить конечную оценку Рунге.");
+
+      double scale = Math.Max(Math.Max(Math.Abs(current.Value), Math.Abs(intermediate.Value)),
+          Math.Max(Math.Abs(doubled.Value), Math.Max(current.Magnitude,
+              Math.Max(intermediate.Magnitude, doubled.Magnitude))));
+      double noise = RungeRoundoffFactor * (Math.BitIncrement(1d) - 1d) * scale;
+      bool doubledSmall = Math.Abs(trapezoidDifference) <= noise;
+      bool intermediateSmall = Math.Abs(intermediateTrapezoidDifference) <= noise;
+      double min = Math.Min(fromDoubled, fromIntermediate);
+      double max = Math.Max(fromDoubled, fromIntermediate);
+      double? ratio = min > 0 && double.IsFinite(max / min) ? max / min : null;
+      RungeConsistency consistency = doubledSmall && intermediateSmall
+          ? RungeConsistency.RoundoffLimited
+          : doubledSmall || intermediateSmall || Math.Sign(trapezoidDifference)
+              != Math.Sign(intermediateTrapezoidDifference) || ratio is null
+              || ratio > RungeConsistencyThreshold
+            ? RungeConsistency.Inconsistent : RungeConsistency.Consistent;
+      var (orderStatus, observedOrder) = FindObservedOrder(grids, 2,
+          trapezoidDifference, intermediateTrapezoidDifference, noise);
+      if (consistency == RungeConsistency.Consistent && orderStatus == ObservedOrderStatus.BelowExpected
+          && observedOrder is double observed && double.IsFinite(observed) && observed > 0) {
+        double doubledDenominator = 1 - Math.Pow(.5, observed);
+        double intermediateDenominator = 1 - Math.Pow((double)grids.Current / grids.Intermediate, observed);
+        if (doubledDenominator > 0 && intermediateDenominator > 0) {
+          double doubledEstimate = Math.Abs(trapezoidDifference / doubledDenominator - sign * correction);
+          double intermediateEstimate = Math.Abs(intermediateTrapezoidDifference / intermediateDenominator - sign * correction);
+          if (double.IsFinite(doubledEstimate) && double.IsFinite(intermediateEstimate)) {
+            fromDoubled = doubledEstimate;
+            fromIntermediate = intermediateEstimate;
+            min = Math.Min(fromDoubled, fromIntermediate);
+            max = Math.Max(fromDoubled, fromIntermediate);
+            ratio = min > 0 && double.IsFinite(max / min) ? max / min : null;
+            if (ratio is null || ratio > RungeConsistencyThreshold) consistency = RungeConsistency.Inconsistent;
+          } else orderStatus = ObservedOrderStatus.Unavailable;
+        } else orderStatus = ObservedOrderStatus.Unavailable;
+      }
+      return new(grids, current, intermediate, doubled, 2, fromDoubled,
+          fromIntermediate, max, consistency, ratio, orderStatus, observedOrder);
   }
 
   private static (ObservedOrderStatus Status, double? Order) FindObservedOrder(
@@ -234,9 +313,30 @@ internal static class AccuracyController {
     }
     bool reliableRunge = runge is not null && runge.Consistency == RungeConsistency.Consistent
         && runge.ObservedOrderStatus == ObservedOrderStatus.Compatible;
+    double? rungeError = reliableRunge ? runge!.Maximum : null;
+    if (!reliableRunge && runge is { Consistency: RungeConsistency.Consistent,
+        ObservedOrderStatus: ObservedOrderStatus.BelowExpected, ObservedOrder: double observed }
+        && double.IsFinite(observed) && observed > 0) {
+      rungeError = runge.Maximum;
+      reliableRunge = true;
+    }
     bool conflict = reliableRunge && comparison is not null
         && comparison.Decision != AccuracyDecision.CannotDetermine
-        && (runge!.Maximum <= epsilon) != (comparison.Decision == AccuracyDecision.Achieved);
+        && (rungeError <= epsilon) != (comparison.Decision == AccuracyDecision.Achieved);
+    if (!reliableRunge && comparison?.Reliability == AccuracyReliability.NumericalEstimate
+        && comparison.Decision == AccuracyDecision.Achieved && analysis.Findings.Count == 0
+        && control is { } independentControl) {
+      AccuracyDecision doubledDecision = CompareReference(runge!.Doubled.Value, b < a, epsilon,
+          independentControl, analysis).Decision;
+      AccuracyDecision intermediateDecision = CompareReference(runge.Intermediate.Value, b < a, epsilon,
+          independentControl, analysis).Decision;
+      if (doubledDecision == AccuracyDecision.Achieved
+          && intermediateDecision == AccuracyDecision.NotAchieved
+          && runge.Current.Value == runge.Doubled.Value)
+        return Attach(comparison with { UsedMethods = used.ToArray(), Runge = runge,
+            ReferenceComparison = comparison,
+            Reason = "Контроль подтверждает точную чётную сетку при несогласованной нечётной уточняющей сетке." });
+    }
     // Check a conflict once; repeated tightening cannot resolve a persistent model disagreement.
     bool conflictRefined = false;
     while (provider?.FreezeRefinement != true && comparison is not null && control is { } current && current.CanRefine
@@ -262,16 +362,27 @@ internal static class AccuracyController {
       control = refined;
       comparison = CompareReference(sum.Value, b < a, epsilon, refined, analysis);
       conflict = reliableRunge && comparison.Decision != AccuracyDecision.CannotDetermine
-          && (runge!.Maximum <= epsilon) != (comparison.Decision == AccuracyDecision.Achieved);
+          && (rungeError <= epsilon) != (comparison.Decision == AccuracyDecision.Achieved);
     }
     if (comparison?.Reliability == AccuracyReliability.ConfirmedBounds
         && comparison.Decision != AccuracyDecision.CannotDetermine)
       return Attach(comparison with { UsedMethods = used.ToArray(), Runge = runge,
           Reason = "Решение основано на подтверждённом контрольном охвате." });
     if (!conflict && reliableRunge && comparison?.Reliability == AccuracyReliability.NumericalEstimate
-        && comparison.Decision != AccuracyDecision.CannotDetermine && analysis.Findings.Count == 0)
+        && comparison.Decision != AccuracyDecision.CannotDetermine && analysis.Findings.Count == 0
+        && rungeError is double acceptedRungeError
+        && (acceptedRungeError <= epsilon) == (comparison.Decision == AccuracyDecision.Achieved))
       return Attach(comparison with { UsedMethods = used.ToArray(), Runge = runge, ReferenceComparison = comparison,
           Reason = "Численные оценки контрольного интеграла и Рунге согласованы." });
+    if (provider is not null && control is { CanRefine: true, Error: > 0 } confirmedControl
+        && comparison?.Reliability == AccuracyReliability.NumericalEstimate
+        && comparison.Decision == AccuracyDecision.Achieved && analysis.Findings.Count == 0
+        && runge is { Consistency: RungeConsistency.RoundoffLimited,
+            ObservedOrderStatus: ObservedOrderStatus.Unavailable }
+        && CompareReference(runge.Intermediate.Value, b < a, epsilon, confirmedControl, analysis).Decision == AccuracyDecision.Achieved
+        && CompareReference(runge.Doubled.Value, b < a, epsilon, confirmedControl, analysis).Decision == AccuracyDecision.Achieved)
+      return Attach(comparison with { UsedMethods = used.ToArray(), Runge = runge, ReferenceComparison = comparison,
+          Reason = "Независимый численный контроль подтверждает сетки при разностях на уровне округления." });
     string reason = conflict ? "Оценка Рунге противоречит контрольному интегралу."
         : analysis.Findings.Count > 0 ? "Анализатор обнаружил предупреждения о функции."
         : rungeFailure ?? (runge is null ? "Оценка Рунге недоступна."

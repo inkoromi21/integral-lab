@@ -123,10 +123,24 @@
                 AutomationProperties.Name="Верхняя граница b"/>
           </StackPanel>
         </Grid>
-        <Label Content="Знаков после запятой (0–15)" Target="{Binding ElementName=digitsText}"/>
-        <TextBox x:Name="digitsText" Text="3" Margin="0,0,0,10" TextChanged="OnInputChanged"
-            AutomationProperties.Name="Количество знаков после запятой"
-            ToolTip="Целое число от 0 до 15. Достижение точности зависит от задачи и ограничений double."/>
+        <Grid Margin="0,0,0,10">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <RadioButton x:Name="accuracyMode" Content="По точности" IsChecked="True" GroupName="CalculationMode"
+              Style="{StaticResource MethodSwitch}" Checked="OnCalculationModeChanged"/>
+          <RadioButton x:Name="panelsMode" Grid.Column="2" Content="По разбиениям" GroupName="CalculationMode"
+              Style="{StaticResource MethodSwitch}" Checked="OnCalculationModeChanged"/>
+        </Grid>
+        <StackPanel x:Name="accuracyInput">
+          <Label Content="Знаков после запятой (0–15)" Target="{Binding ElementName=digitsText}"/>
+          <TextBox x:Name="digitsText" Text="3" Margin="0,0,0,10" TextChanged="OnInputChanged"
+              AutomationProperties.Name="Количество знаков после запятой"
+              ToolTip="Целое число от 0 до 15. Достижение точности зависит от задачи и ограничений double."/>
+        </StackPanel>
+        <StackPanel x:Name="panelsInput" Visibility="Collapsed">
+          <Label Content="Количество разбиений" Target="{Binding ElementName=panelsText}"/>
+          <TextBox x:Name="panelsText" Text="100" Margin="0,0,0,10" TextChanged="OnInputChanged"
+              AutomationProperties.Name="Количество разбиений"/>
+        </StackPanel>
         <StackPanel Margin="0,0,0,12">
             <DockPanel Margin="0,0,0,5">
               <Button x:Name="generateButton" DockPanel.Dock="Right" Width="27" Height="22"

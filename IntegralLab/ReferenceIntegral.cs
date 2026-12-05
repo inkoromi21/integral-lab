@@ -215,39 +215,65 @@ internal sealed class ReferenceIntegrationSession {
   }
 
   private void Split(Panel panel) {
-    if (panel.Depth >= limits.MaxReferenceDepth || panelCount > limits.MaxReferencePanels - 2 || evaluations > limits.MaxReferenceEvaluations - 4) {
+    if (panel.Depth >= limits.MaxReferenceDepth || panelCount > limits.MaxReferencePanels - 2 || evaluations > limits.MaxReferenceEvaluations - 8) {
       throw new ReferenceFailureException(ReferenceFailureKind.ResourceLimit);
     }
     double m = panel.A + (panel.B - panel.A) / 2;
     var left = new Panel(panel.A, m, panel.Fa, panel.F1, panel.Fm, panel.First, panel.Depth + 1);
     var right = new Panel(m, panel.B, panel.Fm, panel.F3, panel.Fb, panel.Second, panel.Depth + 1);
-    if (!Evaluate(left) || !Evaluate(right)) {
+    if (!Evaluate(left, panel.Eighth1, panel.Eighth3)
+        || !Evaluate(right, panel.Eighth5, panel.Eighth7)) {
       throw PrecisionError();
     }
     panel.Left = left;
     panel.Right = right;
   }
 
-  private bool Evaluate(Panel panel) {
+  private bool Evaluate(Panel panel, double? cachedF1 = null, double? cachedF3 = null) {
     double m = panel.A + (panel.B - panel.A) / 2;
     double q1 = panel.A + (m - panel.A) / 2;
     double q3 = m + (panel.B - m) / 2;
     if (!(panel.A < q1 && q1 < m && m < q3 && q3 < panel.B)) {
       return false;
     }
-    panel.F1 = ValueAt(q1);
-    panel.F3 = ValueAt(q3);
+    panel.F1 = cachedF1 ?? ValueAt(q1);
+    panel.F3 = cachedF3 ?? ValueAt(q3);
     panel.First = Simpson(panel.A, m, panel.Fa, panel.F1, panel.Fm);
     panel.Second = Simpson(m, panel.B, panel.Fm, panel.F3, panel.Fb);
-    double fine = panel.First + panel.Second;
-    double delta = fine - panel.Whole;
-    panel.Error = Math.Abs(delta) / 15;
-    panel.Value = fine + delta / 15;
-    double magnitude = Simpson(panel.A, m, Math.Abs(panel.Fa), Math.Abs(panel.F1), Math.Abs(panel.Fm))
-        + Simpson(m, panel.B, Math.Abs(panel.Fm), Math.Abs(panel.F3), Math.Abs(panel.Fb));
-    panel.Roundoff = magnitude * (8 * (Math.BitIncrement(1d) - 1));
-    double scale = Math.Max(Math.Abs(panel.Whole), Math.Max(Math.Abs(panel.First), Math.Abs(panel.Second)));
-    panel.Suspicious = panel.Error <= scale * (32 * (Math.BitIncrement(1d) - 1));
+    double leftEighth = panel.A + (q1 - panel.A) / 2;
+    double leftThreeEighths = q1 + (m - q1) / 2;
+    double rightFiveEighths = m + (q3 - m) / 2;
+    double rightSevenEighths = q3 + (panel.B - q3) / 2;
+    if (!(panel.A < leftEighth && leftEighth < q1 && q1 < leftThreeEighths
+        && leftThreeEighths < m && m < rightFiveEighths && rightFiveEighths < q3
+        && q3 < rightSevenEighths && rightSevenEighths < panel.B)) return false;
+    double f1 = ValueAt(leftEighth), f3 = ValueAt(leftThreeEighths);
+    double f5 = ValueAt(rightFiveEighths), f7 = ValueAt(rightSevenEighths);
+    (panel.Eighth1, panel.Eighth3, panel.Eighth5, panel.Eighth7) = (f1, f3, f5, f7);
+    double leftFine = Simpson(panel.A, q1, panel.Fa, f1, panel.F1)
+        + Simpson(q1, m, panel.F1, f3, panel.Fm);
+    double rightFine = Simpson(m, q3, panel.Fm, f5, panel.F3)
+        + Simpson(q3, panel.B, panel.F3, f7, panel.Fb);
+    double firstDelta = panel.First + panel.Second - panel.Whole;
+    double leftDelta = leftFine - panel.First, rightDelta = rightFine - panel.Second;
+    double lastDelta = leftDelta + rightDelta;
+    double scale = Math.Max(Math.Abs(panel.Whole), Math.Abs(leftFine) + Math.Abs(rightFine));
+    double noise = scale * (64 * (Math.BitIncrement(1d) - 1));
+    double changes = Math.Abs(leftDelta) + Math.Abs(rightDelta);
+    double slopeLeft = (panel.Fm - panel.Fa) / (m - panel.A);
+    double slopeRight = (panel.Fb - panel.Fm) / (panel.B - m);
+    double slopeScale = Math.Max(Math.Abs(slopeLeft), Math.Abs(slopeRight));
+    bool locallyLinear = slopeScale > 0 && double.IsFinite(slopeLeft) && double.IsFinite(slopeRight)
+        && Math.Abs(slopeLeft - slopeRight) <= slopeScale * 64 * (Math.BitIncrement(1d) - 1);
+    bool roundoff = Math.Abs(firstDelta) <= noise && changes <= noise;
+    bool roundoffLinear = roundoff && locallyLinear;
+    bool stable = Math.Abs(firstDelta) > noise && changes > noise
+        && Math.Sign(firstDelta) == Math.Sign(lastDelta)
+        && changes <= Math.Abs(firstDelta) * .5;
+    panel.Value = leftFine + rightFine;
+    panel.Error = stable ? changes : roundoffLinear ? 0 : Math.Max(changes, Math.Abs(firstDelta));
+    panel.Roundoff = noise;
+    panel.Suspicious = !stable && !roundoffLinear;
     if (!double.IsFinite(panel.Whole) || !double.IsFinite(panel.First) || !double.IsFinite(panel.Second)
         || !double.IsFinite(panel.Value) || !double.IsFinite(panel.Error) || !double.IsFinite(panel.Roundoff)) {
       throw PrecisionError();
@@ -311,6 +337,10 @@ internal sealed class ReferenceIntegrationSession {
     public int Depth { get; } = depth;
     public double F1 { get; set; }
     public double F3 { get; set; }
+    public double Eighth1 { get; set; }
+    public double Eighth3 { get; set; }
+    public double Eighth5 { get; set; }
+    public double Eighth7 { get; set; }
     public double First { get; set; }
     public double Second { get; set; }
     public double Value { get; set; }

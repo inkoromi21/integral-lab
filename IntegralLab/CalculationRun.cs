@@ -34,6 +34,31 @@ internal sealed class CalculationRun {
     return new(results);
   }
 
+  public CalculationResult CalculateManual(IReadOnlyList<Method> methods, int panels, CancellationToken cancellation) {
+    if (panels <= 0 || panels > context.Limits.MaxPanels)
+      throw new InputException($"Количество разбиений должно быть целым числом от 1 до {context.Limits.MaxPanels}.");
+    var results = new List<MethodResult>();
+    foreach (Method method in methods) {
+      cancellation.ThrowIfCancellationRequested();
+      if (method == Method.Simpson && (panels & 1) != 0) {
+        results.Add(new MethodResult(method, [], -1, "Для метода Симпсона необходимо чётное количество разбиений."));
+        continue;
+      }
+      context.BeginMethod(cancellation);
+      try {
+        IntegrationSum sum = MathematicalIntegrator.Integrate(context.Function, context.Problem.A,
+            context.Problem.B, panels, method, context.Cache, cancellation);
+        var trial = new Trial(panels, sum.Value, new ErrorEstimate(0, 0, 0), Reliability.Accepted);
+        results.Add(new MethodResult(method, [trial], 0, null));
+      } catch (CalculationLimitException error) {
+        throw new InputException(error.Message, InputErrorKind.NumericalLimit);
+      } finally {
+        context.EndMethod();
+      }
+    }
+    return new(results.ToArray());
+  }
+
   private MethodResult Search(Method method, CancellationToken cancellation) {
     context.BeginMethod(cancellation);
     try {

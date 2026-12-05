@@ -42,6 +42,17 @@ public partial class MainWindow : Window {
     }
   }
 
+  private void OnCalculationModeChanged(object sender, RoutedEventArgs e) {
+    if (!ready) return;
+    bool manual = panelsMode.IsChecked == true;
+    accuracyInput.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
+    panelsInput.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+    inputVersion++;
+    running?.Cancel();
+    ResetResults();
+    statusText.Text = "Режим расчёта изменён. Запустите расчёт.";
+  }
+
   private async void OnSolveClick(object sender, RoutedEventArgs e) => await Calculate();
 
   private void OnCancelClick(object sender, RoutedEventArgs e) => running?.Cancel();
@@ -51,6 +62,7 @@ public partial class MainWindow : Window {
     bText.Clear();
     formulaText.Clear();
     digitsText.Clear();
+    panelsText.Clear();
     aText.Focus();
   }
 
@@ -86,17 +98,28 @@ public partial class MainWindow : Window {
     Method[] requested = choices.Where(item => item.Control.IsChecked == true)
         .Select(item => item.Method).ToArray();
     Problem input;
-    int k;
+    int k = 0;
+    int panels = 0;
+    bool manual = panelsMode.IsChecked == true;
     try {
       if (requested.Length == 0) {
         throw new InputException("Выберите хотя бы один метод.");
       }
-      string digits = digitsText.Text.Trim();
-      if (digits.Length == 0 || digits.Any(c => c < '0' || c > '9') ||
-          !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out k) || k > 15) {
-        throw new InputException("Введите количество знаков после запятой: целое число от 0 до 15.");
+      if (manual) {
+        string panelsValue = panelsText.Text.Trim();
+        if (panelsValue.Length == 0 || panelsValue.Any(c => c < '0' || c > '9') ||
+            !int.TryParse(panelsValue, NumberStyles.None, CultureInfo.InvariantCulture, out panels) ||
+            panels <= 0 || panels > CalculationLimits.Default.MaxPanels) {
+          throw new InputException($"Введите количество разбиений: целое число от 1 до {CalculationLimits.Default.MaxPanels}.");
+        }
+      } else {
+        string digits = digitsText.Text.Trim();
+        if (digits.Length == 0 || digits.Any(c => c < '0' || c > '9') ||
+            !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out k) || k > 15) {
+          throw new InputException("Введите количество знаков после запятой: целое число от 0 до 15.");
+        }
       }
-      double epsilon = 0.5 * Math.Pow(10, -k);
+      double epsilon = manual ? 1 : 0.5 * Math.Pow(10, -k);
       input = Problem.Parse(formulaText.Text, aText.Text, bText.Text,
           epsilon.ToString("R", CultureInfo.InvariantCulture));
     } catch (InputException error) {
@@ -110,7 +133,7 @@ public partial class MainWindow : Window {
     // Keep the exact run owner so a cancelled/obsolete task cannot reset a newer run.
     running = cancellation;
     SetBusy(true);
-    statusText.Text = "Подбираем число разбиений…";
+    statusText.Text = manual ? "Вычисляем заданное число разбиений…" : "Подбираем число разбиений…";
     try {
       FunctionAnalysis analysis = await Task.Run(() => input.Analyze(cancellation.Token), cancellation.Token);
       cancellation.Token.ThrowIfCancellationRequested();
@@ -123,15 +146,15 @@ public partial class MainWindow : Window {
       MethodResult[] completed = await Task.Run(() => {
         var context = new CalculationContext(input, analysis, input.Epsilon / 16, cancellation.Token);
         var run = new CalculationRun(context);
-        return run.Calculate(requested, cancellation.Token).Methods;
+        return (manual ? run.CalculateManual(requested, panels, cancellation.Token) : run.Calculate(requested, cancellation.Token)).Methods;
       }, cancellation.Token);
       cancellation.Token.ThrowIfCancellationRequested();
       if (!closed && version == inputVersion) {
         var blocks = ResultBlocks().Select(item => {
           MethodResult? result = completed.FirstOrDefault(value => value.Method == item.Method);
           return (item.Block, item.MainBlock, item.CommentSection, item.Comment, Result: result,
-              Text: result is null ? "" : ResultText(result, k),
-              CommentText: result is null ? "" : CommentText(result, k));
+              Text: result is null ? "" : ResultText(result, manual ? 15 : k),
+              CommentText: result is null ? "" : CommentText(result, manual ? null : k));
         }).ToArray();
         string warnings = analysis.Findings.Count > 0 ? "Обнаружены предупреждения об области определения или поведении функции." : "";
         results = completed;
@@ -179,7 +202,8 @@ public partial class MainWindow : Window {
   }
 
   private void SetBusy(bool busy) {
-    foreach (Control field in new Control[] { formulaText, aText, bText, digitsText, generateButton }
+    foreach (Control field in new Control[] { formulaText, aText, bText, digitsText, panelsText,
+        accuracyMode, panelsMode, generateButton }
         .Concat(choices.Select(item => item.Control))) {
       field.IsEnabled = !busy;
     }
@@ -257,8 +281,13 @@ public partial class MainWindow : Window {
 
   private static bool AddedDisplayDigits(Trial trial, int requested) => DisplayDigits(trial, requested) > requested;
 
-  private static string CommentText(MethodResult result, int requestedDigits) {
+  private static string CommentText(MethodResult result, int? requestedDigits) {
     var messages = new List<string>();
+    if (requestedDigits is null) {
+      messages.Add("Количество разбиений задано пользователем.");
+      if (result.Selected is null && !string.IsNullOrWhiteSpace(result.Message)) messages.Add(result.Message);
+      return string.Join("\n", messages.Distinct());
+    }
     if (result.Selected is null) {
       messages.Add("Точность не подтверждена; минимум не установлен.");
       if (!string.IsNullOrWhiteSpace(result.Message)) messages.Add(result.Message);
@@ -270,7 +299,7 @@ public partial class MainWindow : Window {
       });
       messages.Add(result.MinimumConfirmed ? "Минимум разбиений подтверждён." : "Минимум разбиений не доказан.");
     }
-    if (result.Selected is Trial final && AddedDisplayDigits(final, requestedDigits)) {
+    if (result.Selected is Trial final && AddedDisplayDigits(final, requestedDigits.Value)) {
       messages.Add("Добавлены знаки для сохранения точности.");
     }
     if (result.Status is PartitionSearchStatus.NumericalLimit or PartitionSearchStatus.BudgetExhausted) {
