@@ -26,6 +26,15 @@ internal sealed class ReferenceIntegralProvider {
       function.Equals(this.function) && ReferenceEquals(candidate, analysis)
       && Math.Min(a, b) == problem.Left && Math.Max(a, b) == problem.Right;
 
+  internal Interval ConfirmedEnclosure() {
+    if (!hasCurrent || current.Reliability != ReferenceReliability.Exact || !current.TargetReached
+        || !double.IsFinite(current.Error) || current.Error < 0) {
+      return Interval.invalid;
+    }
+    double value = problem.A > problem.B ? -current.Value : current.Value;
+    return Interval.point(value) + new Interval(-current.Error, current.Error);
+  }
+
   public ReferenceIntegral Get(double target, CancellationToken cancellation) {
     if (!double.IsFinite(target) || target < 0) {
       throw new ArgumentOutOfRangeException(nameof(target));

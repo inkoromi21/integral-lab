@@ -51,7 +51,9 @@ internal sealed class CalculationRun {
         var trial = new Trial(panels, sum.Value, new ErrorEstimate(0, 0, 0), Reliability.Accepted);
         results.Add(new MethodResult(method, [trial], 0, null));
       } catch (CalculationLimitException error) {
-        throw new InputException(error.Message, InputErrorKind.NumericalLimit);
+        results.Add(new MethodResult(method, [], -1, error.Message));
+      } catch (InputException error) {
+        results.Add(new MethodResult(method, [], -1, error.Message));
       } finally {
         context.EndMethod();
       }

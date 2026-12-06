@@ -82,6 +82,50 @@ internal static class PolynomialCases {
         / Interval.point(6);
   }
 
+  // For a quadratic the signed composite error is A/n + B/n².
+  // If the error and its derivative in t = 1/n keep the same sign,
+  // the absolute error grows with t throughout (0, 1/2].
+  // Check n = 1 separately because its error may fall outside this monotone part.
+  public static bool ProvesMinimum(Problem problem, FunctionAnalysis analysis, Method method, int panels) {
+    if (panels <= 1 || analysis.AnalyticCases.PolynomialDegreeUpperBound is not (>= 0 and <= 2)
+        || analysis.Formula is not { } formula || method == Method.Simpson) {
+      return false;
+    }
+
+    var left = Interval.point(problem.A);
+    var right = Interval.point(problem.B);
+    var width = right - left;
+    Interval fa = formula.Root.over(left);
+    Interval fb = formula.Root.over(right);
+    Interval fm = formula.Root.over(left + width / Interval.point(2));
+    Interval correction = width * (fa - Interval.point(2) * fm + fb) / Interval.point(3);
+    (Interval first, Interval second) = method switch {
+      Method.LeftRectangle => (width * (fa - fb) / Interval.point(2), correction),
+      Method.RightRectangle => (width * (fb - fa) / Interval.point(2), correction),
+      Method.Midpoint => (Interval.point(0), -correction / Interval.point(2)),
+      Method.Trapezoid => (Interval.point(0), correction),
+      _ => (Interval.invalid, Interval.invalid)
+    };
+    Interval derivativeAtHalf = first + second;
+    if (!first.valid || !derivativeAtHalf.valid ||
+        !((first.lower >= 0 && derivativeAtHalf.lower >= 0) ||
+          (first.upper <= 0 && derivativeAtHalf.upper <= 0))) {
+      return false;
+    }
+
+    Interval ErrorAt(int n) {
+      Interval t = Interval.point(1) / Interval.point(n);
+      return (t * (first + second * t)).absolute();
+    }
+
+    Interval single = ErrorAt(1);
+    Interval previous = ErrorAt(panels - 1);
+    Interval selected = ErrorAt(panels);
+    return single.valid && single.lower > problem.Epsilon
+        && previous.valid && previous.lower > problem.Epsilon
+        && selected.valid && selected.upper <= problem.Epsilon;
+  }
+
   private static Interval EncloseQuadrature(Problem problem, Method method) {
     var a = Interval.point(problem.A);
     var b = Interval.point(problem.B);

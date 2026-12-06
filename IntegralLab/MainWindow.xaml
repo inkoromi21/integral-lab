@@ -172,41 +172,31 @@
               CornerRadius="5" Padding="8" Margin="0,0,0,6" Visibility="Collapsed">
             <StackPanel><TextBlock Text="Левые прямоугольники" FontWeight="SemiBold"/>
               <TextBlock x:Name="leftResult" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Expander x:Name="leftCommentSection" Header="Комментарий" Margin="0,5,0,0">
-                <TextBlock x:Name="leftComment" TextWrapping="Wrap" Margin="4,4,0,0"/>
-              </Expander></StackPanel>
+            </StackPanel>
           </Border>
           <Border x:Name="rightResultBlock" Background="White" BorderBrush="#D5D9DF" BorderThickness="1"
               CornerRadius="5" Padding="8" Margin="0,0,0,6" Visibility="Collapsed">
             <StackPanel><TextBlock Text="Правые прямоугольники" FontWeight="SemiBold"/>
               <TextBlock x:Name="rightResult" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Expander x:Name="rightCommentSection" Header="Комментарий" Margin="0,5,0,0">
-                <TextBlock x:Name="rightComment" TextWrapping="Wrap" Margin="4,4,0,0"/>
-              </Expander></StackPanel>
+            </StackPanel>
           </Border>
           <Border x:Name="midpointResultBlock" Background="White" BorderBrush="#D5D9DF" BorderThickness="1"
               CornerRadius="5" Padding="8" Margin="0,0,0,6" Visibility="Collapsed">
             <StackPanel><TextBlock Text="Средние прямоугольники" FontWeight="SemiBold"/>
               <TextBlock x:Name="midpointResult" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Expander x:Name="midpointCommentSection" Header="Комментарий" Margin="0,5,0,0">
-                <TextBlock x:Name="midpointComment" TextWrapping="Wrap" Margin="4,4,0,0"/>
-              </Expander></StackPanel>
+            </StackPanel>
           </Border>
           <Border x:Name="trapezoidResultBlock" Background="White" BorderBrush="#D5D9DF" BorderThickness="1"
               CornerRadius="5" Padding="8" Margin="0,0,0,6" Visibility="Collapsed">
             <StackPanel><TextBlock Text="Трапеции" FontWeight="SemiBold"/>
               <TextBlock x:Name="trapezoidResult" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Expander x:Name="trapezoidCommentSection" Header="Комментарий" Margin="0,5,0,0">
-                <TextBlock x:Name="trapezoidComment" TextWrapping="Wrap" Margin="4,4,0,0"/>
-              </Expander></StackPanel>
+            </StackPanel>
           </Border>
           <Border x:Name="simpsonResultBlock" Background="White" BorderBrush="#D5D9DF" BorderThickness="1"
               CornerRadius="5" Padding="8" Visibility="Collapsed">
             <StackPanel><TextBlock Text="Симпсон" FontWeight="SemiBold"/>
               <TextBlock x:Name="simpsonResult" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Expander x:Name="simpsonCommentSection" Header="Комментарий" Margin="0,5,0,0">
-                <TextBlock x:Name="simpsonComment" TextWrapping="Wrap" Margin="4,4,0,0"/>
-              </Expander></StackPanel>
+            </StackPanel>
           </Border>
         </StackPanel>
         <TextBlock x:Name="statusText" TextWrapping="Wrap" Foreground="#6B7280"

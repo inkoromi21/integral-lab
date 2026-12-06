@@ -16,7 +16,7 @@ internal static class PartitionSearch {
         || accuracy.Reliability is not (AccuracyReliability.ConfirmedBounds or AccuracyReliability.NumericalEstimate))
       return null;
 
-    double? error = accuracy.ControlMethod == AccuracyControlMethod.ReferenceIntegral
+    double? error = accuracy.ControlMethod is AccuracyControlMethod.ReferenceIntegral or AccuracyControlMethod.AnalyticIntegral
         ? accuracy.AbsoluteErrorEstimate : null;
     if (error is null && accuracy.Runge is { Consistency: RungeConsistency.Consistent,
         ObservedOrderStatus: ObservedOrderStatus.Compatible } runge
@@ -318,7 +318,8 @@ internal static class PartitionSearch {
         int excluded = history.Count(trial => trial.Panels < history[best].Panels
             && trial.Accuracy!.Decision == AccuracyDecision.NotAchieved
             && trial.Accuracy.Reliability == AccuracyReliability.ConfirmedBounds);
-        minimum = excluded == expected;
+        minimum = excluded == expected
+            || PolynomialCases.ProvesMinimum(problem, analysis, method, history[best].Panels);
       }
       var warnings = analysis.Findings.Select(finding => finding.Message).ToList();
       if (!string.IsNullOrWhiteSpace(result.Message)) warnings.Add(result.Message);
@@ -392,7 +393,7 @@ internal static class PartitionSearch {
       if (history[i].Accuracy!.Decision == AccuracyDecision.NotAchieved
           && (lastLow < 0 || history[i].Panels > history[lastLow].Panels)) lastLow = i;
     }
-    return Finish(new(method, history, -1, "Вычислительный бюджет исчерпан: подходящая верхняя граница не найдена.") {
+    return Finish(new(method, history, -1, $"Достигнут предел {maxPanels} разбиений: подходящая верхняя граница не найдена.") {
       Status = PartitionSearchStatus.BudgetExhausted, PredictedCandidate = prediction,
       LowIndex = lastLow >= 0 ? lastLow : null
     });

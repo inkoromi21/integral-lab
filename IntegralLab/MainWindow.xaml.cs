@@ -143,18 +143,24 @@ public partial class MainWindow : Window {
             + analysis.Findings.First(f => f.Kind == AnalysisKind.InvalidValue).Message,
             InputErrorKind.FunctionEvaluation);
       }
-      MethodResult[] completed = await Task.Run(() => {
+      var (completed, enclosure) = await Task.Run(() => {
         var context = new CalculationContext(input, analysis, input.Epsilon / 16, cancellation.Token);
         var run = new CalculationRun(context);
-        return (manual ? run.CalculateManual(requested, panels, cancellation.Token) : run.Calculate(requested, cancellation.Token)).Methods;
+        var calculation = manual ? run.CalculateManual(requested, panels, cancellation.Token)
+            : run.Calculate(requested, cancellation.Token);
+        Interval bounds = manual ? Interval.invalid : input.A == input.B ? Interval.point(0)
+            : PolynomialCases.EncloseIntegral(analysis, input.A, input.B);
+        if (!manual && !bounds.valid) {
+          bounds = context.ReferenceProvider.ConfirmedEnclosure();
+        }
+        return (calculation.Methods, bounds);
       }, cancellation.Token);
       cancellation.Token.ThrowIfCancellationRequested();
       if (!closed && version == inputVersion) {
         var blocks = ResultBlocks().Select(item => {
           MethodResult? result = completed.FirstOrDefault(value => value.Method == item.Method);
-          return (item.Block, item.MainBlock, item.CommentSection, item.Comment, Result: result,
-              Text: result is null ? "" : ResultText(result, manual ? 15 : k),
-              CommentText: result is null ? "" : CommentText(result, manual ? null : k));
+          return (item.Block, item.MainBlock, Result: result,
+              Text: result is null ? "" : ResultText(result, manual ? null : k, enclosure));
         }).ToArray();
         string warnings = analysis.Findings.Count > 0 ? "Обнаружены предупреждения об области определения или поведении функции." : "";
         results = completed;
@@ -163,9 +169,6 @@ public partial class MainWindow : Window {
         foreach (var item in blocks) {
           item.Block.Text = item.Text;
           item.MainBlock.Visibility = item.Result is null ? Visibility.Collapsed : Visibility.Visible;
-          item.Comment.Text = item.CommentText;
-          item.CommentSection.IsExpanded = false;
-          item.CommentSection.Visibility = item.Result is null ? Visibility.Collapsed : Visibility.Visible;
         }
         warningText.Text = warnings;
         foreach (var choice in plotChoices) {
@@ -233,9 +236,6 @@ public partial class MainWindow : Window {
     foreach (var item in ResultBlocks()) {
       item.Block.Text = "";
       item.MainBlock.Visibility = Visibility.Collapsed;
-      item.Comment.Text = "";
-      item.CommentSection.IsExpanded = false;
-      item.CommentSection.Visibility = Visibility.Collapsed;
     }
     statusText.Text = errorText.Text = warningText.Text = "";
     plotSurface.SetProblem(null);
@@ -243,73 +243,51 @@ public partial class MainWindow : Window {
     emptyPlotText.Visibility = Visibility.Visible;
   }
 
-  private (Method Method, TextBlock Block, Border MainBlock, Expander CommentSection, TextBlock Comment)[] ResultBlocks() => [
-    (Method.LeftRectangle, leftResult, leftResultBlock, leftCommentSection, leftComment),
-    (Method.RightRectangle, rightResult, rightResultBlock, rightCommentSection, rightComment),
-    (Method.Midpoint, midpointResult, midpointResultBlock, midpointCommentSection, midpointComment),
-    (Method.Trapezoid, trapezoidResult, trapezoidResultBlock, trapezoidCommentSection, trapezoidComment),
-    (Method.Simpson, simpsonResult, simpsonResultBlock, simpsonCommentSection, simpsonComment)
+  private (Method Method, TextBlock Block, Border MainBlock)[] ResultBlocks() => [
+    (Method.LeftRectangle, leftResult, leftResultBlock),
+    (Method.RightRectangle, rightResult, rightResultBlock),
+    (Method.Midpoint, midpointResult, midpointResultBlock),
+    (Method.Trapezoid, trapezoidResult, trapezoidResultBlock),
+    (Method.Simpson, simpsonResult, simpsonResultBlock)
   ];
 
-  private static string ResultText(MethodResult result, int digits) {
+  private static string ResultText(MethodResult result, int? digits, Interval enclosure) {
     if (result.Selected is not Trial final) {
-      return "Результат не получен.";
+      return string.IsNullOrWhiteSpace(result.Message) ? "Результат не получен." : result.Message;
     }
-    int displayDigits = DisplayDigits(final, digits);
-    return $"Интеграл = {FormatValue(final.Value, displayDigits)}"
-        + $"\nКоличество разбиений = {final.Panels.ToString("N0", Russian)}";
+    string panelsLabel = digits is null ? "Количество разбиений"
+        : result.MinimumConfirmed ? "Минимум разбиений" : "Найденное число разбиений";
+    string value = digits is int requested ? FormatAutomaticResult(final, requested, enclosure)
+        : FormatValue(final.Value, 15);
+    return $"Интеграл = {value}\n{panelsLabel} = {final.Panels.ToString("N0", Russian)}";
   }
 
-  private static int DisplayDigits(Trial trial, int requested) {
+  private static string FormatAutomaticResult(Trial trial, int requested, Interval enclosure) {
     double epsilon = 0.5 * Math.Pow(10, -requested);
-    double remaining = trial.Accuracy is { IsCurrent: true, ErrorUpperBound: double upper }
-        ? epsilon - Math.Max(0, upper)
-        : double.IsFinite(trial.Error) ? epsilon - Math.Max(0, trial.Error) : double.NaN;
-    if (!(remaining >= 0)) return requested;
-    for (int digits = requested; digits <= 17; digits++) {
-      double rounded = Math.Round(trial.Value, digits, MidpointRounding.ToEven);
-      if (Math.Abs(rounded - trial.Value) <= remaining) return digits;
+    double error = trial.Error;
+    if (!enclosure.valid && double.IsFinite(error) && error >= 0) {
+      // Preserve the existing accuracy estimate when a signed control interval is unavailable.
+      enclosure = Interval.point(trial.Value) + new Interval(-error, error);
     }
-    return 17;
+
+    for (int digits = requested; digits <= 17; digits++) {
+      string text = FormatValue(trial.Value, digits);
+      // Enclose the decimal actually displayed, including decimal-to-double conversion.
+      double displayed = double.Parse(text, Russian);
+      Interval displayedInterval = Interval.literal(displayed);
+      if (enclosure.valid && (displayedInterval - enclosure).absolute() is { valid: true } distance
+          && distance.upper <= epsilon) {
+        return text;
+      }
+    }
+
+    return trial.Value.ToString("R", Russian);
   }
 
   private static string FormatValue(double value, int digits) {
-    double rounded = Math.Round(value, digits, MidpointRounding.ToEven);
-    if (rounded == 0) rounded = 0;
-    return rounded.ToString($"F{digits}", Russian);
-  }
-
-  private static bool AddedDisplayDigits(Trial trial, int requested) => DisplayDigits(trial, requested) > requested;
-
-  private static string CommentText(MethodResult result, int? requestedDigits) {
-    var messages = new List<string>();
-    if (requestedDigits is null) {
-      messages.Add("Количество разбиений задано пользователем.");
-      if (result.Selected is null && !string.IsNullOrWhiteSpace(result.Message)) messages.Add(result.Message);
-      return string.Join("\n", messages.Distinct());
-    }
-    if (result.Selected is null) {
-      messages.Add("Точность не подтверждена; минимум не установлен.");
-      if (!string.IsNullOrWhiteSpace(result.Message)) messages.Add(result.Message);
-    } else {
-      messages.Add(result.AccuracyReliability switch {
-        AccuracyReliability.ConfirmedBounds => "Точность интеграла подтверждена.",
-        AccuracyReliability.NumericalEstimate => "Точность численно подтверждена.",
-        _ => "Точность не подтверждена."
-      });
-      messages.Add(result.MinimumConfirmed ? "Минимум разбиений подтверждён." : "Минимум разбиений не доказан.");
-    }
-    if (result.Selected is Trial final && AddedDisplayDigits(final, requestedDigits.Value)) {
-      messages.Add("Добавлены знаки для сохранения точности.");
-    }
-    if (result.Status is PartitionSearchStatus.NumericalLimit or PartitionSearchStatus.BudgetExhausted) {
-      messages.Add("Достигнут вычислительный предел.");
-    } else if (result.Selected is null && string.IsNullOrWhiteSpace(result.Message)) {
-      messages.Add("Поиск не смог подтвердить достижение точности.");
-    } else if (result.Selected is not null) {
-      messages.Add("Вычислительный предел не достигнут.");
-    }
-    return string.Join("\n", messages.Distinct());
+    string text = value.ToString($"F{digits}", Russian);
+    return text.StartsWith(Russian.NumberFormat.NegativeSign, StringComparison.Ordinal)
+        && double.Parse(text, Russian) == 0 ? 0d.ToString($"F{digits}", Russian) : text;
   }
 
   private static string Format(double value) => value.ToString("G15", Russian);

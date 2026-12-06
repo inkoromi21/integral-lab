@@ -2,7 +2,8 @@ namespace IntegralLab;
 
 internal sealed record CalculationLimits {
   public static CalculationLimits Default { get; } = new();
-  public int MaxPanels { get; init; } = 65_536;
+  // First-order rectangle rules may need more than 65,536 panels for ordinary three-digit accuracy.
+  public int MaxPanels { get; init; } = 131_072;
   public int MaxFunctionEvaluations { get; init; } = 2_000_000;
   public int MaxControllerCalls { get; init; } = 256;
   public int MaxIntegralCacheEntries { get; init; } = 1_024;
