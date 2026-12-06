@@ -258,7 +258,7 @@ public partial class MainWindow : Window {
     string panelsLabel = digits is null ? "Количество разбиений"
         : result.MinimumConfirmed ? "Минимум разбиений" : "Найденное число разбиений";
     string value = digits is int requested ? FormatAutomaticResult(final, requested, enclosure)
-        : FormatValue(final.Value, 15);
+        : FormatValue(final.Value, 15).TrimEnd('0').TrimEnd(',');
     return $"Интеграл = {value}\n{panelsLabel} = {final.Panels.ToString("N0", Russian)}";
   }
 
